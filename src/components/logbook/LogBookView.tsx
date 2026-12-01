@@ -6,6 +6,7 @@ import { LogCountModal } from './LogCountModal';
 import { LogEntryModal } from './LogEntryModal';
 import { LogEntryPrintModal } from './LogEntryPrintModal';
 import { MasterOptionInput } from '../common/MasterOptionInput';
+import { StorageLocationSelect } from '../common/StorageLocationSelect';
 import {
   Plus,
   Trash2,
@@ -13,7 +14,6 @@ import {
   Layers,
   MapPin,
   CheckCircle,
-  FileText,
   ClipboardList,
   Info,
   Printer,
@@ -26,11 +26,12 @@ export const LogBookView: React.FC = () => {
 
   // Modals state
   const [isLogCountOpen, setIsLogCountOpen] = useState(false);
-  const [isLogEntryOpen, setIsLogEntryOpen] = useState(false);
   const [prePrintEntry, setPrePrintEntry] = useState<LogEntry | null>(null);
   const [savedEntryPendingPrint, setSavedEntryPendingPrint] = useState<LogEntry | null>(null);
   const [entrySearch, setEntrySearch] = useState('');
   const [entryFilter, setEntryFilter] = useState('');
+  const [entryPage, setEntryPage] = useState(1);
+  const [entryRowsPerPage, setEntryRowsPerPage] = useState(10);
   const [publishedRecord, setPublishedRecord] = useState<FileRecord | null>(null);
 
   // Form State
@@ -49,6 +50,7 @@ export const LogBookView: React.FC = () => {
   const [assignedCustodian, setAssignedCustodian] = useState(currentUser?.name || '');
   const [checker, setChecker] = useState('');
   const [plateNumber, setPlateNumber] = useState('');
+  const [locationId, setLocationId] = useState('');
 
   // Storage Location Mapping: Zone -> Shelf -> Folder -> Code
   const [zone, setZone] = useState('');
@@ -70,21 +72,23 @@ export const LogBookView: React.FC = () => {
     const query = entryFilter.trim().toLocaleLowerCase();
     if (!query) return true;
     const code = (entry.uniqueCode || '').toLocaleLowerCase();
-    const lastFour = code.slice(-4);
-    const drInvNumber = (entry.drInvNumber || '').toLocaleLowerCase();
-    return code.includes(query) || lastFour.includes(query) || drInvNumber.includes(query);
+    return code.includes(query);
   });
+  const entryPageCount = Math.max(1, Math.ceil(filteredLogEntries.length / entryRowsPerPage));
+  const pageLogEntries = filteredLogEntries.slice((entryPage - 1) * entryRowsPerPage, entryPage * entryRowsPerPage);
 
   const submitEntrySearch = (event: React.FormEvent) => {
     event.preventDefault();
     const query = entrySearch.trim();
     setEntrySearch(query);
     setEntryFilter(query);
+    setEntryPage(1);
   };
 
   const clearEntrySearch = () => {
     setEntrySearch('');
     setEntryFilter('');
+    setEntryPage(1);
   };
 
   // Add line item row
@@ -131,6 +135,7 @@ export const LogBookView: React.FC = () => {
       assignedCustodian,
       checker,
       plateNumber,
+      locationId,
       location: {
         zone,
         shelf,
@@ -161,7 +166,7 @@ export const LogBookView: React.FC = () => {
           </p>
         </div>
 
-        {/* Action Buttons: daily count, pre-print entry, and archive publication */}
+        {/* Action Buttons: daily count and archive publication */}
         <div className="flex flex-wrap items-center gap-3">
           {/* "Log Count" (dark button) */}
           <button
@@ -171,15 +176,6 @@ export const LogBookView: React.FC = () => {
           >
             <ClipboardList className="w-4 h-4 text-[#A8E0A8]" />
             <span>Log Count</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsLogEntryOpen(true)}
-            className="px-4 py-2.5 rounded-lg bg-[#0A5C1D] hover:bg-[#084917] text-white font-heading text-sm font-bold uppercase tracking-wider flex items-center space-x-2 transition-colors shadow-sm"
-          >
-            <FileText className="w-4 h-4 text-[#A8E0A8]" />
-            <span>New Log Entry</span>
           </button>
 
           {/* "+ Publish Form" (dark button) */}
@@ -195,7 +191,7 @@ export const LogBookView: React.FC = () => {
       </div>
 
       {/* Main Encoding Form Card */}
-      <form onSubmit={handleSubmitForm} className="space-y-6">
+      <div className="space-y-6">
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 sm:p-8 space-y-6">
           <div className="flex items-center justify-between border-b border-slate-100 pb-4">
             <div className="flex items-center space-x-2.5">
@@ -383,6 +379,13 @@ export const LogBookView: React.FC = () => {
           </div>
         </div>
 
+        </div>
+        <LogEntryModal
+          onSave={createLogEntry}
+          onSaved={entry => { setSavedEntryPendingPrint(entry); setEntryPage(1); }}
+        />
+        <form onSubmit={handleSubmitForm} className="space-y-6">
+
         {/* 2. Storage Location Mapping: Zone -> Shelf -> Folder */}
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 sm:p-8 space-y-6">
           <div className="flex items-center justify-between border-b border-slate-100 pb-4">
@@ -402,46 +405,12 @@ export const LogBookView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Zone Area
-              </label>
-              <input
-                value={zone}
-                onChange={e => setZone(e.target.value)}
-                placeholder="Enter zone"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Shelf Rack Number
-              </label>
-              <input
-                value={shelf}
-                onChange={e => setShelf(e.target.value)}
-                placeholder="Enter shelf"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Folder / Bin Binder
-              </label>
-              <input
-                type="text"
-                value={folder}
-                onChange={e => setFolder(e.target.value)}
-                placeholder="Folder identifier"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
+          <div className="grid grid-cols-1 gap-5">
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">Select BIN
+              <StorageLocationSelect value={locationId} availableOnly onChange={(id,location)=>{setLocationId(id);setZone(location?.zone||'');setShelf(location?.shelf||'');setFolder(location?.folder||'');}} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+            </label>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-            <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Maximum records in this folder</label><input type="number" min="1" value={folderCapacity} onChange={e=>setFolderCapacity(Number(e.target.value)||1)} className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm" /></div>
             <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Assigned custodian</label><input value={assignedCustodian} onChange={e=>setAssignedCustodian(e.target.value)} placeholder="Custodian name" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm" /></div>
           </div>
         </div>
@@ -588,8 +557,8 @@ export const LogBookView: React.FC = () => {
               <input
                 type="search"
                 value={entrySearch}
-                onChange={event => { setEntrySearch(event.target.value); setEntryFilter(event.target.value); }}
-                placeholder="Search last 4 digits of Unique Code or DR/INV No..."
+                onChange={event => { setEntrySearch(event.target.value); setEntryFilter(event.target.value); setEntryPage(1); }}
+                placeholder="Search Unique Code..."
                 aria-label="Search saved pre-print entries"
                 className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0A5C1D] focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]/20"
               />
@@ -612,7 +581,7 @@ export const LogBookView: React.FC = () => {
                 <tr><th className="px-5 py-3 font-bold">Unique Code</th><th className="px-5 py-3 font-bold">Transaction</th><th className="px-5 py-3 font-bold">DR/INV No.</th><th className="px-5 py-3 font-bold">Created</th><th className="px-5 py-3 text-right font-bold">Form</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredLogEntries.map(entry => (
+                {pageLogEntries.map(entry => (
                   <tr key={entry.id} className="hover:bg-slate-50/70">
                     <td className="px-5 py-3"><button type="button" onClick={() => setPrePrintEntry(entry)} className="font-mono font-bold text-[#0A5C1D] hover:underline">{entry.uniqueCode}</button></td>
                     <td className="px-5 py-3 text-slate-700">{entry.transactionType}</td>
@@ -625,6 +594,19 @@ export const LogBookView: React.FC = () => {
             </table>
           </div>
         )}
+        <div className="flex flex-col gap-3 border-t border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-600">Rows per page
+            <select value={entryRowsPerPage} onChange={event => { setEntryRowsPerPage(Number(event.target.value)); setEntryPage(1); }} className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-800">
+              {[5,10,20,50].map(count => <option key={count} value={count}>{count}</option>)}
+            </select>
+          </label>
+          <nav aria-label="Saved pre-print entries pages" className="flex flex-wrap items-center justify-center gap-1">
+            <button type="button" disabled={entryPage<=1} onClick={() => setEntryPage(page => Math.max(1,page-1))} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Prev</button>
+            {Array.from({length:entryPageCount},(_,index)=>index+1).map(page => <button type="button" key={page} aria-current={page===entryPage?'page':undefined} onClick={() => setEntryPage(page)} className={`min-w-8 rounded-md border px-2.5 py-1.5 text-xs font-semibold ${page===entryPage?'border-[#0A5C1D] bg-[#0A5C1D] text-white':'border-slate-300 text-slate-700 hover:bg-slate-50'}`}>{page}</button>)}
+            <button type="button" disabled={entryPage>=entryPageCount} onClick={() => setEntryPage(page => Math.min(entryPageCount,page+1))} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold disabled:opacity-40">Next</button>
+          </nav>
+          <span className="text-center text-xs text-slate-500">Page {entryPage} of {entryPageCount}</span>
+        </div>
       </section>
 
       {savedEntryPendingPrint && (
@@ -651,12 +633,6 @@ export const LogBookView: React.FC = () => {
       <LogCountModal
         isOpen={isLogCountOpen}
         onClose={() => setIsLogCountOpen(false)}
-      />
-      <LogEntryModal
-        isOpen={isLogEntryOpen}
-        onClose={() => setIsLogEntryOpen(false)}
-        onSave={createLogEntry}
-        onSaved={entry => { setIsLogEntryOpen(false); setSavedEntryPendingPrint(entry); }}
       />
       <LogEntryPrintModal entry={prePrintEntry} onClose={() => setPrePrintEntry(null)} onSaveArchive={archiveLogEntry} />
     </div>

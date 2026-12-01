@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS records (
   retention_date TEXT NOT NULL DEFAULT '', retention_status TEXT NOT NULL DEFAULT 'Active', remarks TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'Available' CHECK(status IN ('Available','Borrowed','Pending')),
   archive_status TEXT NOT NULL DEFAULT '', vendor_site_no TEXT NOT NULL DEFAULT '',
+  archive_year INTEGER, archive_month INTEGER, archive_week INTEGER, file_sequence INTEGER,
+  month_bin_status TEXT NOT NULL DEFAULT 'Open',
+  physical_status TEXT NOT NULL DEFAULT 'Stored', physical_staff_name TEXT,
+  physical_borrowed_at TEXT, physical_returned_at TEXT,
   assigned_custodian TEXT NOT NULL DEFAULT '', custodian TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -74,6 +78,7 @@ CREATE TABLE IF NOT EXISTS log_entries (
   operator TEXT NOT NULL DEFAULT '', gr_date TEXT NOT NULL DEFAULT '',
   vam_number TEXT NOT NULL DEFAULT '', plate_number TEXT NOT NULL DEFAULT '',
   material_description TEXT NOT NULL DEFAULT '', dr_inv_number TEXT NOT NULL DEFAULT '', pro_number TEXT NOT NULL DEFAULT '',
+  storage_location_id TEXT REFERENCES storage_locations(id),
   inspection_material_condition TEXT, inspection_truck_cv_condition TEXT,
   inspection_no_infestation TEXT, inspection_truck_cv_odor TEXT, inspection_truck_cv_seal TEXT,
   delivery_truck_gate_in TEXT, delivery_truck_unloading_start TEXT, delivery_truck_unloading_end TEXT,
@@ -107,6 +112,11 @@ CREATE TABLE IF NOT EXISTS dropdown_options (
   paired_value TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(category,value)
 );
+CREATE TABLE IF NOT EXISTS log_code_counters (
+  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99),
+  PRIMARY KEY(code_year,code_month,code_week)
+);
 `);
 
 // Migrate the original users role constraint while preserving existing IDs and
@@ -135,6 +145,7 @@ if (!usersSql.includes("'admin'")) {
 
 // Add missing log-entry fields to existing installations without changing saved entries or codes.
 const logEntryColumnMigrations = {
+  storage_location_id: 'TEXT REFERENCES storage_locations(id)',
   vendor_site_number: "TEXT NOT NULL DEFAULT ''",
   material_description: "TEXT NOT NULL DEFAULT ''",
   dr_inv_number: "TEXT NOT NULL DEFAULT ''",
@@ -187,6 +198,37 @@ ensureColumns('activity_logs', {
   created_at: "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'",
 });
 ensureColumns('records', { vendor_site_number: "TEXT NOT NULL DEFAULT ''", vendor_site_no: "TEXT NOT NULL DEFAULT ''", archive_status: "TEXT NOT NULL DEFAULT ''" });
+ensureColumns('records', {
+  archive_year: 'INTEGER', archive_month: 'INTEGER', archive_week: 'INTEGER', file_sequence: 'INTEGER',
+  month_bin_status: "TEXT NOT NULL DEFAULT 'Open'",
+  physical_status: "TEXT NOT NULL DEFAULT 'Stored'", physical_staff_name: 'TEXT',
+  physical_borrowed_at: 'TEXT', physical_returned_at: 'TEXT',
+});
+sqlite.exec(`UPDATE records SET physical_status='Borrowed',
+  physical_staff_name=COALESCE((SELECT given_name||' '||family_name FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_staff_name),
+  physical_borrowed_at=COALESCE((SELECT COALESCE(approved_date,created_at) FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_borrowed_at,updated_at)
+  WHERE status='Borrowed' AND physical_status<>'Borrowed'`);
+
+// Place legacy records into the new month/week view without changing their BIN.
+const legacyRecords = sqlite.prepare(`SELECT id,location_id,created_at FROM records
+  WHERE archive_year IS NULL OR archive_month IS NULL OR archive_week IS NULL OR file_sequence IS NULL
+  ORDER BY location_id,created_at,id`).all();
+const legacySlotCounts = new Map();
+const updateLegacySlot = sqlite.prepare(`UPDATE records SET archive_year=?,archive_month=?,archive_week=?,file_sequence=? WHERE id=?`);
+for (const record of legacyRecords) {
+  const stamp = new Date(String(record.created_at || '').replace(' ', 'T') + (String(record.created_at || '').includes('Z') ? '' : 'Z'));
+  const valid = !Number.isNaN(stamp.getTime()) ? stamp : new Date();
+  const year = valid.getUTCFullYear(), month = valid.getUTCMonth() + 1;
+  const key = `${record.location_id || 'unassigned'}:${year}:${month}`;
+  const sequence = (legacySlotCounts.get(key) || 0) + 1;
+  legacySlotCounts.set(key, sequence);
+  updateLegacySlot.run(year,month,Math.min(4,Math.ceil(sequence/7)),((sequence-1)%7)+1,record.id);
+}
+for (const bin of sqlite.prepare(`SELECT location_id,archive_year,archive_month,COUNT(*) AS n FROM records
+  WHERE archive_year IS NOT NULL GROUP BY location_id,archive_year,archive_month`).all()) {
+  if (bin.n >= 28) sqlite.prepare(`UPDATE records SET month_bin_status='Archived'
+    WHERE location_id IS ? AND archive_year=? AND archive_month=?`).run(bin.location_id,bin.archive_year,bin.archive_month);
+}
 
 // Ensure the documented local administrator can authenticate. Preserve a
 // working password hash and only replace missing/invalid credentials.

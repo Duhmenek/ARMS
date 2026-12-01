@@ -65,6 +65,7 @@ export interface FileRecord {
   checker: string;
   plateNumber: string;
   location: {
+    id: string;
     zone: string;
     shelf: string;
     folder: string;
@@ -76,6 +77,15 @@ export interface FileRecord {
   lineItems: LineItem[];
   status: RecordStatus;
   archiveStatus?: string;
+  archiveYear?: number;
+  archiveMonth?: number;
+  archiveWeek?: number;
+  fileSequence?: number;
+  monthBinStatus?: 'Open' | 'Archived';
+  physicalStatus?: 'Stored' | 'Borrowed';
+  physicalStaffName?: string;
+  physicalBorrowedAt?: string;
+  physicalReturnedAt?: string;
   borrowInfo?: {
     borrowerName: string;
     familyName: string;
@@ -143,6 +153,7 @@ export interface DailyLogCount {
 export interface LogEntry {
   id: string;
   uniqueCode: string;
+  locationId?: string;
   transactionType: TransactionType;
   materialNumber: string;
   materialDescription: string;
@@ -186,6 +197,7 @@ export interface LogEntryBreakdown {
 }
 
 export interface LogEntryCompletionInput {
+  locationId: string;
   materialCondition: 'OK' | 'NOT OK' | '';
   truckCvCondition: 'OK' | 'NOT OK' | '';
   noInfestation: 'OK' | 'NOT OK' | '';

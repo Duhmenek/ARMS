@@ -4,6 +4,7 @@ import { FileRecord, LogEntry, RecordStatus } from '../../types';
 import { PullOutModal } from './PullOutModal';
 import { RecordDetailDrawer } from './RecordDetailDrawer';
 import { LogEntryPrintModal } from '../logbook/LogEntryPrintModal';
+import { StorageLocationSelect } from '../common/StorageLocationSelect';
 import {
   Search,
   FolderMinus,
@@ -29,6 +30,7 @@ export const FindFileView: React.FC = () => {
   const [appliedSearch, setAppliedSearch] = useState('');
   const [filterType, setFilterType] = useState('ALL');
   const [filterStatus, setFilterStatus] = useState<'ALL' | RecordStatus>('ALL');
+  const [filterBin, setFilterBin] = useState('');
   const [filterRetention, setFilterRetention] = useState('ALL');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -78,6 +80,7 @@ export const FindFileView: React.FC = () => {
       // Filter by Status
       const matchStatus =
         filterStatus === 'ALL' || item.status === filterStatus;
+      const matchBin = !filterBin || item.location.id === filterBin;
 
       // Filter by Retention Status
       const matchRetention =
@@ -86,9 +89,9 @@ export const FindFileView: React.FC = () => {
       const dateValue = item.grDate.includes('/') ? item.grDate.split('/').reverse().join('-') : item.grDate;
       const matchDate = (!fromDate || dateValue >= fromDate) && (!toDate || dateValue <= toDate);
 
-      return matchSearch && matchType && matchStatus && matchRetention && matchDate;
+      return matchSearch && matchType && matchStatus && matchBin && matchRetention && matchDate;
     });
-  }, [files, appliedSearch, filterType, filterStatus, filterRetention, fromDate, toDate]);
+  }, [files, appliedSearch, filterType, filterStatus, filterBin, filterRetention, fromDate, toDate]);
 
   // Pagination
   const totalPages = Math.ceil(filteredFiles.length / pageSize) || 1;
@@ -96,6 +99,26 @@ export const FindFileView: React.FC = () => {
     const start = (currentPage - 1) * pageSize;
     return filteredFiles.slice(start, start + pageSize);
   }, [filteredFiles, currentPage, pageSize]);
+  const hierarchyRows: Array<{kind:'month'|'week'|'file';key:string;title?:string;count?:number;archived?:boolean;file?:FileRecord}> = [];
+  const monthGroups = new Map<string,{year:number;month:number;locationId:string;label:string;pageFiles:FileRecord[]}>();
+  for (const file of paginatedFiles) {
+    const year=file.archiveYear||new Date(file.createdAt).getFullYear();
+    const month=file.archiveMonth||new Date(file.createdAt).getMonth()+1;
+    const locationId=file.location.id||'unassigned';
+    const key=`${locationId}:${year}:${month}`;
+    const group=monthGroups.get(key)||{year,month,locationId,label:`${new Date(year,month-1).toLocaleString(undefined,{month:'long'})} ${year} · BIN ${file.location.folder||file.location.code||'Unassigned'}`,pageFiles:[]};
+    group.pageFiles.push(file);monthGroups.set(key,group);
+  }
+  for(const [key,group] of monthGroups){
+    const allInMonth=files.filter(file=>(file.location.id||'unassigned')===group.locationId&&(file.archiveYear||new Date(file.createdAt).getFullYear())===group.year&&(file.archiveMonth||new Date(file.createdAt).getMonth()+1)===group.month);
+    hierarchyRows.push({kind:'month',key,title:group.label,count:allInMonth.length,archived:allInMonth.some(file=>file.monthBinStatus==='Archived')});
+    for(let week=1;week<=4;week++){
+      const weekFiles=group.pageFiles.filter(file=>(file.archiveWeek||1)===week).sort((a,b)=>(a.fileSequence||0)-(b.fileSequence||0));
+      const weekCount=allInMonth.filter(file=>(file.archiveWeek||1)===week).length;
+      hierarchyRows.push({kind:'week',key:`${key}:week${week}`,title:`Week ${week}`,count:weekCount});
+      for(const file of weekFiles)hierarchyRows.push({kind:'file',key:file.id,file});
+    }
+  }
 
   return (
     <div className="space-y-6 pb-12">
@@ -224,6 +247,7 @@ export const FindFileView: React.FC = () => {
             <option value="Borrowed">Borrowed Only</option>
             <option value="Pending">Pending Approval Only</option>
           </select>
+          <StorageLocationSelect value={filterBin} includeAll label="Filter by BIN" onChange={id=>{setFilterBin(id);setCurrentPage(1);}} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#0A5C1D]" />
 
           {/* Retention Expiry Filter */}
           <select
@@ -261,7 +285,10 @@ export const FindFileView: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {paginatedFiles.length > 0 ? (
-                paginatedFiles.map(file => {
+                hierarchyRows.map(row => {
+                  if(row.kind==='month')return <tr key={row.key} className="bg-emerald-50"><td colSpan={8} className="border-y border-emerald-200 px-4 py-2.5 font-bold text-[#0A5C1D]">📁 {row.title}<span className="ml-3 rounded-full bg-white px-2 py-0.5 text-[10px] text-slate-600">{row.count}/28 files</span>{row.archived&&<span className="ml-2 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold uppercase text-blue-800">Archived</span>}</td></tr>;
+                  if(row.kind==='week')return <tr key={row.key} className="bg-slate-50"><td colSpan={8} className="px-7 py-1.5 font-semibold text-slate-600">📂 {row.title}<span className={`ml-2 text-[10px] ${row.count===7?'font-bold text-rose-700':'text-slate-400'}`}>{row.count}/7 files</span></td></tr>;
+                  const file=row.file!;
                   return (
                     <tr
                       key={file.id}
@@ -270,7 +297,7 @@ export const FindFileView: React.FC = () => {
                     >
                       {/* ARMS Ref */}
                       <td className="px-4 py-3 font-heading font-black text-sm text-[#0A5C1D] group-hover:underline">
-                        {file.armsRef}
+                        {file.armsRef}<span className="mt-0.5 block font-sans text-[10px] font-medium text-slate-500">File {String(file.fileSequence||1).padStart(2,'0')} · Week {file.archiveWeek||1}</span>
                       </td>
 
                       {/* Location: Zone / Shelf / Folder */}
@@ -327,6 +354,7 @@ export const FindFileView: React.FC = () => {
                       {/* Status ("Available" dark text, "Borrowed" red text, "Pending" in amber) */}
                       <td className="px-4 py-3 text-center">
                         {file.archiveStatus === 'Archived' && <span className="mr-2 rounded-full bg-blue-100 px-2 py-0.5 font-bold text-[10px] uppercase text-blue-800">Archived Form</span>}
+                        {file.physicalStatus === 'Borrowed' ? <span className="rounded-full bg-rose-100 px-2 py-0.5 font-bold text-[10px] uppercase text-rose-700">Borrowed</span> : <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-[10px] uppercase text-emerald-800">Stored</span>}
                         {file.status === 'Available' && (
                           <span className="font-heading font-black text-xs uppercase tracking-wider text-[#222222]">
                             Available

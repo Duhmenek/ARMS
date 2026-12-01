@@ -30,16 +30,20 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
   onRequestBorrow,
   onOpenArchivedForm
 }) => {
-  const { returnBorrowedFile, currentUser } = useApp();
+  const { returnBorrowedFile, markPhysicalBorrowed, markPhysicalReturned, currentUser } = useApp();
 
   if (!record) return null;
 
-  const isBorrowed = record.status === 'Borrowed';
+  const isBorrowed = record.physicalStatus === 'Borrowed' || record.status === 'Borrowed';
   const isPending = record.status === 'Pending';
 
   const handleReturn = () => {
-    returnBorrowedFile(record.armsRef);
-    onClose();
+    const returned = record.status === 'Borrowed' ? returnBorrowedFile(record.armsRef) : markPhysicalReturned(record.id);
+    returned.then(onClose).catch(error => window.alert(error instanceof Error ? error.message : 'Could not mark file returned'));
+  };
+  const handleMarkBorrowed = () => {
+    const staffName=window.prompt('Staff name for physical file custody:')?.trim();
+    if(staffName)markPhysicalBorrowed(record.id,staffName).then(onClose).catch(error=>window.alert(error instanceof Error?error.message:'Could not mark file borrowed'));
   };
 
   return (
@@ -56,7 +60,6 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                 {record.armsRef}
               </h2>
             </div>
-
             <button
               onClick={onClose}
               className="p-2 rounded-lg bg-black/20 hover:bg-black/40 text-white transition-colors"
@@ -91,6 +94,8 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                   Pending Approval
                 </span>
               )}
+              <span className={`ml-2 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${isBorrowed?'bg-rose-100 text-rose-700':'bg-emerald-100 text-emerald-800'}`}>{record.physicalStatus || (record.status==='Borrowed'?'Borrowed':'Stored')}</span>
+              {record.physicalBorrowedAt && <p className="mt-1 text-right text-[10px] text-slate-500">{record.physicalStaffName} · Borrowed {new Date(record.physicalBorrowedAt.replace(' ','T')+'Z').toLocaleString()}{record.physicalReturnedAt?` · Returned ${new Date(record.physicalReturnedAt.replace(' ','T')+'Z').toLocaleString()}`:''}</p>}
             </div>
           </div>
 
@@ -145,6 +150,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                 General Record Metadata
               </h4>
               <div className="grid grid-cols-2 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <div className="col-span-2"><span className="text-slate-400 block text-[10px] uppercase font-bold">File Manager Slot</span><span className="font-semibold text-slate-800">{record.archiveMonth?new Date(record.archiveYear||new Date().getFullYear(),record.archiveMonth-1).toLocaleString(undefined,{month:'long',year:'numeric'}):'Month not set'} / Week {record.archiveWeek||1} / File {String(record.fileSequence||1).padStart(2,'0')} · {record.monthBinStatus==='Archived'?'Month BIN Archived':'Month BIN Open'}</span></div>
                 <div>
                   <span className="text-slate-400 block text-[10px] uppercase font-bold">Transaction Type</span>
                   <span className="font-bold text-slate-800">{record.transactionType}</span>
@@ -277,16 +283,10 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
               Pending Management Review
             </span>
           ) : (
-            <button
-              onClick={() => {
-                onClose();
-                onRequestBorrow(record);
-              }}
-              className="px-5 py-2.5 rounded-lg bg-[#222222] hover:bg-black text-white text-xs font-bold uppercase tracking-wider flex items-center space-x-2 transition-colors shadow-sm"
-            >
-              <FolderMinus className="w-4 h-4 text-[#A8E0A8]" />
-              <span>+ Requisition / Pull Out</span>
-            </button>
+            <div className="flex gap-2">
+              <button onClick={handleMarkBorrowed} className="rounded-lg bg-rose-700 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-rose-800">Mark as Borrowed</button>
+              <button onClick={() => { onClose(); onRequestBorrow(record); }} className="flex items-center space-x-2 rounded-lg bg-[#222222] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-black"><FolderMinus className="w-4 h-4 text-[#A8E0A8]" /><span>Requisition / Pull Out</span></button>
+            </div>
           )}
         </div>
       </div>

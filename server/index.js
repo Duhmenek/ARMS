@@ -9,7 +9,7 @@ const app = express();
 app.set('trust proxy', 'loopback');
 const PORT = Number(process.env.PORT || 3000);
 const SESSION_DAYS = Number(process.env.SESSION_DAYS || 1);
-const DEFAULT_FOLDER_CAPACITY = Number(process.env.DEFAULT_FOLDER_CAPACITY || 25);
+const DEFAULT_FOLDER_CAPACITY = Number(process.env.DEFAULT_FOLDER_CAPACITY || 28);
 const COOKIE = 'arms_session';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const loginAttempts=new Map();
@@ -36,6 +36,7 @@ const mapLogEntry = row => {
   const normalizeBreakdown=side=>({...blankBreakdown(),...(breakdown?.[side]||{})});
   return {
     id:row.id,uniqueCode:row.unique_code,transactionType:row.transaction_type,materialNumber:row.material_number,
+    locationId:row.storage_location_id||'',
     materialDescription:row.material_description,date:row.gr_date,po:row.po,drInvNumber:row.dr_inv_number,
     proNumber:row.pro_number,vamNumber:row.vam_number,plateNumber:row.plate_number,operator:row.operator,
     materialCondition:row.inspection_material_condition,truckCvCondition:row.inspection_truck_cv_condition,
@@ -53,7 +54,10 @@ const recordView = row => ({
   vendorSiteNumber: row.vendor_site_number, vamNumber: row.vam_number, freightOrder: row.freight_order,
   numPackages: row.num_packages, operator: row.operator, encoder: row.encoder, checker: row.checker,
   plateNumber: row.plate_number,
-  location: { zone: row.zone || '', shelf: row.shelf || '', folder: row.folder || '', code: row.location_code || '' },
+  location: { id: row.location_id || row.storage_location_id || '', zone: row.zone || '', shelf: row.shelf || '', folder: row.folder || '', code: row.location_code || '' },
+  archiveYear: row.archive_year, archiveMonth: row.archive_month, archiveWeek: row.archive_week, fileSequence: row.file_sequence,
+  monthBinStatus: row.month_bin_status || 'Open', physicalStatus: row.physical_status || 'Stored',
+  physicalStaffName: row.physical_staff_name || '', physicalBorrowedAt: row.physical_borrowed_at || '', physicalReturnedAt: row.physical_returned_at || '',
   retentionDate: row.retention_date, retentionStatus: row.retention_status, remarks: row.remarks,
   lineItems: db.prepare('SELECT id,batch_code as batchCode,prod_date as prodDate,exp_date as expDate,quantity,block_side as blockSide,row_number as rowNumber,sap,pl_coi as plCoi FROM record_batches WHERE record_id=? ORDER BY block_side,row_number,id').all(row.id),
   archivedLogEntry: (()=>{const archived=db.prepare(`SELECT e.*,u.full_name AS created_by_name FROM log_entries e JOIN users u ON u.id=e.created_by WHERE e.unique_code=? AND e.status='Archived'`).get(row.arms_ref);return archived?mapLogEntry(archived):undefined;})(),
@@ -62,7 +66,7 @@ const recordView = row => ({
   archiveStatus: row.archive_status || '',
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
-const recordSelect = `SELECT r.*,l.zone,l.shelf,l.folder FROM records r LEFT JOIN storage_locations l ON l.id=r.location_id`;
+const recordSelect = `SELECT r.*,l.id AS storage_location_id,l.zone,l.shelf,l.folder FROM records r LEFT JOIN storage_locations l ON l.id=r.location_id`;
 const mapRequest = r => ({ id:r.id, transactionSeries:r.transaction_series, armsRef:r.arms_ref, fileId:r.record_id || '', familyName:r.family_name, givenName:r.given_name, designation:r.designation, purpose:r.purpose, requestDate:r.request_date, status:r.status, approvedBy:r.approved_by, approvedDate:r.approved_date });
 const mapNotification = n => ({ id:n.id, title:n.title, message:n.message, transactionSeries:n.transaction_series || '', armsRef:n.arms_ref || '', status:n.status, isRead:Boolean(n.is_read), isStarred:Boolean(n.is_starred), createdAt:n.created_at, borrowRequestId:n.borrow_request_id, borrowerName:n.borrower_name, designation:n.designation, purpose:n.purpose });
 const mapActivity = a => ({ id:a.id, type:a.type, title:a.title, description:a.description, armsRef:a.arms_ref, user:a.user_name, timestamp:new Date(a.created_at).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }), statusBadge:a.status_badge, createdAt:a.created_at });
@@ -115,6 +119,27 @@ function upsertLocation(location, capacity = DEFAULT_FOLDER_CAPACITY, updateCapa
   db.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity) VALUES(?,?,?,?,?)').run(id, zone, shelf, folder, Math.max(1, Number(capacity) || DEFAULT_FOLDER_CAPACITY));
   return id;
 }
+function allocateMonthSlot(locationId, excludeId = '') {
+  if (!locationId) throw new Error('Select a BIN before archiving this file');
+  if (!db.prepare('SELECT id FROM storage_locations WHERE id=?').get(locationId)) throw new Error('Selected BIN no longer exists');
+  const now = new Date(), year = now.getFullYear(), month = now.getMonth() + 1;
+  const rows = db.prepare(`SELECT archive_week,file_sequence FROM records WHERE location_id=? AND archive_year=? AND archive_month=? AND id<>?`)
+    .all(locationId,year,month,excludeId);
+  if (rows.length >= 28) throw new Error('This Month Year BIN already contains the maximum 28 files');
+  for (let week = 1; week <= 4; week++) {
+    const used = new Set(rows.filter(row => row.archive_week === week).map(row => row.file_sequence));
+    for (let sequence = 1; sequence <= 7; sequence++) {
+      if (!used.has(sequence)) return { year,month,week,sequence };
+    }
+  }
+  throw new Error('All four weeks in this Month Year BIN are full');
+}
+function refreshMonthBinStatus(locationId,year,month) {
+  if (!locationId || !year || !month) return;
+  const count = db.prepare('SELECT COUNT(*) AS n FROM records WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId,year,month).n;
+  db.prepare('UPDATE records SET month_bin_status=? WHERE location_id=? AND archive_year=? AND archive_month=?')
+    .run(count >= 28 ? 'Archived' : 'Open',locationId,year,month);
+}
 function generateArmsRef(transactionType) {
   const categories = [
     [/IFT/i, 'IB', 'IFT'], [/local.*(delivery|resupply)/i, 'IB', 'LOC'],
@@ -129,24 +154,49 @@ function generateArmsRef(transactionType) {
   const next = existing ? (Number(existing.arms_ref.slice(start.length)) || 0) + 1 : 1;
   return `${start}${String(next).padStart(3,'0')}`;
 }
+function nextLogUniqueCode() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const utcDate = new Date(Date.UTC(year, now.getMonth(), now.getDate()));
+  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - (utcDate.getUTCDay() || 7));
+  const weekYearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
+  const week = Math.ceil((((utcDate.getTime() - weekYearStart.getTime()) / 86400000) + 1) / 7);
+  const prefix = `${String(year % 100).padStart(2,'0')}${String(month).padStart(2,'0')}${String(week).padStart(2,'0')}`;
+  db.prepare(`INSERT OR IGNORE INTO log_code_counters(code_year,code_month,code_week,counter)
+    SELECT ?,?,?,COALESCE(MAX(CAST(substr(unique_code,7,2) AS INTEGER)),0) FROM log_entries WHERE substr(unique_code,1,6)=?`)
+    .run(year,month,week,prefix);
+  const result = db.prepare(`INSERT INTO log_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,1)
+    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99 RETURNING counter`)
+    .get(year, month, week);
+  if (!result || result.counter > 99) throw new Error('This week has reached the 99 log-entry code limit.');
+  return `${prefix}${String(result.counter).padStart(2,'0')}`;
+}
 function saveRecord(input, user, id = uuid()) {
   if (!['Inbound','Outbound'].includes(input.transactionType)) throw new Error('Transaction must be Inbound or Outbound');
   input.armsRef ||= generateArmsRef(input.transactionType);
-  const locationId = upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY);
-  const folder = db.prepare('SELECT max_capacity FROM storage_locations WHERE id=?').get(locationId);
-  const used = db.prepare('SELECT count(*) AS n FROM records WHERE location_id=? AND id<>?').get(locationId,id).n;
-  if (used >= folder.max_capacity) throw new Error('Selected folder is at capacity');
-  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.materialDescription || '',input.vendorSiteNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId,input.location?.code||'',input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name];
+  const prior = db.prepare('SELECT * FROM records WHERE id=?').get(id);
+  const locationId = input.locationId || (prior?.location_id && !input.location ? prior.location_id : upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY));
+  const location = db.prepare('SELECT * FROM storage_locations WHERE id=?').get(locationId);
+  if (!location) throw new Error('Select a configured BIN');
+  if (prior?.physical_status === 'Borrowed' && prior.location_id !== locationId) throw new Error('A borrowed file must be returned before its BIN can be changed');
+  const sameSlot = prior && prior.location_id === locationId && prior.archive_year && prior.archive_month && prior.archive_week && prior.file_sequence;
+  const slot = sameSlot ? {year:prior.archive_year,month:prior.archive_month,week:prior.archive_week,sequence:prior.file_sequence} : allocateMonthSlot(locationId,id);
+  const locationCode = input.location?.code || `${location.zone}-${location.shelf}-${location.folder}`;
+  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.materialDescription || '',input.vendorSiteNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId,locationCode,input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name,slot.year,slot.month,slot.week,slot.sequence];
   const tx = db.transaction(() => {
-    if (db.prepare('SELECT id FROM records WHERE id=?').get(id)) {
-      db.prepare(`UPDATE records SET arms_ref=?,transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vendor_site_number=?,vendor_site_no=?,vam_number=?,freight_order=?,num_packages=?,operator=?,encoder=?,checker=?,plate_number=?,location_id=?,location_code=?,retention_date=?,retention_status=?,remarks=?,status=?,assigned_custodian=?,custodian=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...fields,id);
+    if (prior) {
+      db.prepare(`UPDATE records SET arms_ref=?,transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vendor_site_number=?,vendor_site_no=?,vam_number=?,freight_order=?,num_packages=?,operator=?,encoder=?,checker=?,plate_number=?,location_id=?,location_code=?,retention_date=?,retention_status=?,remarks=?,status=?,assigned_custodian=?,custodian=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...fields,id);
       db.prepare('DELETE FROM record_batches WHERE record_id=?').run(id);
     } else {
-      db.prepare(`INSERT INTO records(arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vendor_site_number,vendor_site_no,vam_number,freight_order,num_packages,operator,encoder,checker,plate_number,location_id,location_code,retention_date,retention_status,remarks,status,assigned_custodian,custodian,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...fields,id);
+      db.prepare(`INSERT INTO records(arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vendor_site_number,vendor_site_no,vam_number,freight_order,num_packages,operator,encoder,checker,plate_number,location_id,location_code,retention_date,retention_status,remarks,status,assigned_custodian,custodian,archive_year,archive_month,archive_week,file_sequence,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...fields,id);
     }
     for (const batch of input.lineItems || []) db.prepare('INSERT INTO record_batches(id,record_id,batch_code,prod_date,exp_date,quantity) VALUES(?,?,?,?,?,?)').run(uuid(),id,batch.batchCode||'',batch.prodDate||'',batch.expDate||'',batch.quantity||'');
   });
-  tx(); return id;
+  tx();
+  if (prior?.location_id && prior.archive_year && prior.archive_month) refreshMonthBinStatus(prior.location_id,prior.archive_year,prior.archive_month);
+  refreshMonthBinStatus(locationId,slot.year,slot.month);
+  return id;
 }
 
 app.get('/api/health', (_req,res) => {
@@ -157,6 +207,13 @@ app.get('/api/session', (req,res,next) => sessionUser(req,res,() => {
   db.prepare('UPDATE sessions SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?').run(req.sessionId);
   res.json({ user:req.user });
 }));
+app.get('/api/storage-locations', (_req,res) => {
+  const now=new Date(),year=now.getFullYear(),month=now.getMonth()+1;
+  const rows=db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=?) AS month_count
+    FROM storage_locations l ORDER BY l.zone,l.shelf,l.folder`).all(year,month);
+  res.json(rows.map(location=>({...location,monthCount:location.month_count,monthStatus:location.month_count>=28?'Archived':'Open',available:location.month_count<28})));
+});
 app.post(['/api/login','/api/auth/login'], (req,res) => {
   try {
   const username = String(req.body?.username || req.body?.email || '').trim().toLowerCase();
@@ -232,10 +289,10 @@ app.put('/api/private/records/:id', (req,res) => {
   try { saveRecord(req.body,req.user,req.params.id); res.json(recordView(db.prepare(`${recordSelect} WHERE r.id=?`).get(req.params.id))); }
   catch(e){ res.status(400).json({error:e.message}); }
 });
-app.delete('/api/private/records/:id', managementOnly, (req,res) => { db.prepare('DELETE FROM records WHERE id=?').run(req.params.id); res.json({ok:true}); });
+app.delete('/api/private/records/:id', managementOnly, (req,res) => { const row=db.prepare('SELECT * FROM records WHERE id=?').get(req.params.id); if(row?.physical_status==='Borrowed')return res.status(409).json({error:'Return the physical file before deleting it'}); db.prepare('DELETE FROM records WHERE id=?').run(req.params.id); if(row)refreshMonthBinStatus(row.location_id,row.archive_year,row.archive_month); res.json({ok:true}); });
 app.post('/api/private/borrow-requests', (req,res) => {
   const input=req.body||{}; const record=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(input.armsRef);
-  if(!record || record.status!=='Available') return res.status(400).json({error:'File is missing or unavailable'});
+  if(!record || record.status!=='Available' || record.physical_status==='Borrowed') return res.status(400).json({error:'File is missing, borrowed, or unavailable'});
   const next=db.prepare(`SELECT COALESCE(MAX(CAST(substr(transaction_series,6) AS INTEGER)),0)+1 AS n FROM borrow_requests WHERE transaction_series LIKE ?`).get(`${new Date().getFullYear()}-%`).n;
   const series=`${new Date().getFullYear()}-${String(next).padStart(3,'0')}`; const id=uuid();
   const tx=db.transaction(()=>{
@@ -252,7 +309,7 @@ app.post('/api/private/notifications/:id/decision', managementOnly, (req,res) =>
   const approved=decision==='approve'; const title=approved?'Request Approved':'Request Rejected'; const status=approved?'Approved':'Rejected';
   db.transaction(()=>{
     db.prepare('UPDATE borrow_requests SET status=?,approved_by=?,approved_by_id=?,approved_date=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(status,approved?req.user.name:null,approved?req.user.id:null,approved?new Date().toISOString().slice(0,10):null,n.borrow_request_id);
-    db.prepare('UPDATE records SET status=?,updated_at=CURRENT_TIMESTAMP WHERE arms_ref=?').run(approved?'Borrowed':'Available',n.arms_ref);
+    db.prepare(`UPDATE records SET status=?,physical_status=?,physical_staff_name=?,physical_borrowed_at=CASE WHEN ?='Borrowed' THEN CURRENT_TIMESTAMP ELSE physical_borrowed_at END,physical_returned_at=CASE WHEN ?='Available' THEN CURRENT_TIMESTAMP ELSE physical_returned_at END,updated_at=CURRENT_TIMESTAMP WHERE arms_ref=?`).run(approved?'Borrowed':'Available',approved?'Borrowed':'Stored',approved?n.borrower_name:null,approved?'Borrowed':'Available',approved?'Borrowed':'Available',n.arms_ref);
     db.prepare('UPDATE notifications SET status=?,title=?,message=?,is_read=1 WHERE id=?').run(status,title,`${n.arms_ref} was ${status.toLowerCase()} by ${req.user.name}.`,n.id);
     addActivity(req.user,approved?'approval':'reject',title,`${req.user.name} ${status.toLowerCase()} request for ${n.arms_ref}`,n.arms_ref,status);
   })(); res.json({ok:true});
@@ -261,11 +318,34 @@ app.post('/api/private/records/:armsRef/return', (req,res) => {
   const record=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(req.params.armsRef);
   if(!record || record.status!=='Borrowed') return res.status(400).json({error:'File is not currently borrowed'});
   db.transaction(()=>{
-    db.prepare("UPDATE records SET status='Available',updated_at=CURRENT_TIMESTAMP WHERE id=?").run(record.id);
+    db.prepare("UPDATE records SET status='Available',physical_status='Stored',physical_returned_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(record.id);
     db.prepare("UPDATE borrow_requests SET status='Returned',updated_at=CURRENT_TIMESTAMP WHERE arms_ref=? AND status='Approved'").run(record.arms_ref);
     db.prepare("INSERT INTO notifications(id,title,message,arms_ref,status) VALUES(?,?,?,?, 'System')").run(uuid(),'File Check-In Completed',`${record.arms_ref} was returned to storage.`,record.arms_ref);
     addActivity(req.user,'return','File Returned to Archive',`${record.arms_ref} checked back into the archive`,record.arms_ref,'Returned');
   })(); res.json({ok:true});
+});
+app.post('/api/private/records/:id/physical-borrow', (req,res) => {
+  const record=db.prepare('SELECT * FROM records WHERE id=?').get(req.params.id);
+  const staffName=String(req.body?.staffName||'').trim().slice(0,160);
+  if(!record)return res.status(404).json({error:'Archived file not found'});
+  if(record.status!=='Available')return res.status(409).json({error:'Only an available file can be marked as physically borrowed'});
+  if(!staffName)return res.status(400).json({error:'Staff name is required'});
+  if(record.physical_status==='Borrowed')return res.status(409).json({error:'This physical file is already borrowed'});
+  db.transaction(()=>{
+    db.prepare("UPDATE records SET physical_status='Borrowed',physical_staff_name=?,physical_borrowed_at=CURRENT_TIMESTAMP,physical_returned_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(staffName,record.id);
+    addActivity(req.user,'borrow','Physical File Marked Borrowed',`${record.arms_ref} marked borrowed by ${staffName}`,record.arms_ref,'Borrowed');
+  })();
+  res.json({ok:true});
+});
+app.post('/api/private/records/:id/physical-return', (req,res) => {
+  const record=db.prepare('SELECT * FROM records WHERE id=?').get(req.params.id);
+  if(!record)return res.status(404).json({error:'Archived file not found'});
+  if(record.physical_status!=='Borrowed')return res.status(409).json({error:'This physical file is already stored'});
+  db.transaction(()=>{
+    db.prepare("UPDATE records SET physical_status='Stored',physical_returned_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(record.id);
+    addActivity(req.user,'return','Physical File Marked Returned',`${record.arms_ref} returned by ${record.physical_staff_name||'staff'}`,record.arms_ref,'Stored');
+  })();
+  res.json({ok:true});
 });
 app.post('/api/private/log-counts', (req,res) => {
   const d=req.body||{}; const id=uuid();
@@ -303,13 +383,7 @@ app.post('/api/private/log-entries', (req,res) => {
     plateNumber:String(input.plateNumber||'').trim(),
   };
   const create=db.transaction(()=>{
-    const day=new Date().toISOString().slice(0,10).replace(/-/g,'');
-    let uniqueCode='';
-    for(let attempt=0;attempt<32;attempt++){
-      const candidate=`LOG-${day}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      if(!db.prepare('SELECT 1 FROM log_entries WHERE unique_code=?').get(candidate)){uniqueCode=candidate;break;}
-    }
-    if(!uniqueCode) throw new Error('Could not generate a unique log reference. Please try again.');
+    const uniqueCode=nextLogUniqueCode();
     const id=uuid();
     db.prepare(`INSERT INTO log_entries
       (id,unique_code,transaction_type,material_number,material_description,gr_date,po,dr_inv_number,pro_number,vam_number,plate_number,operator,inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,created_by)
@@ -378,19 +452,29 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
         times.gateIn||null,times.unloadingStart||null,times.unloadingEnd||null,dwellMinutes,JSON.stringify(batchDetails),JSON.stringify(breakdown),remarks,prior.id);
 
     const totalPallets=['left','right'].reduce((sum,side)=>sum+(Number(breakdown[side].palletsUsed)||0),0);
-    const existingRecord=db.prepare('SELECT id FROM records WHERE arms_ref=?').get(prior.unique_code);
+    const existingRecord=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(prior.unique_code);
     const recordId=existingRecord?.id||uuid();
+    const locationId=input.locationId||existingRecord?.location_id;
+    if(!locationId)throw new Error('Select a configured BIN before saving this archived file');
+    const location=db.prepare('SELECT * FROM storage_locations WHERE id=?').get(locationId);
+    if(!location)throw new Error('Selected BIN no longer exists');
+    if(existingRecord?.physical_status==='Borrowed'&&existingRecord.location_id!==locationId)throw new Error('Return the borrowed file before changing its BIN');
+    const sameSlot=existingRecord&&existingRecord.location_id===locationId&&existingRecord.archive_year&&existingRecord.archive_month&&existingRecord.archive_week&&existingRecord.file_sequence;
+    const slot=sameSlot?{year:existingRecord.archive_year,month:existingRecord.archive_month,week:existingRecord.archive_week,sequence:existingRecord.file_sequence}:allocateMonthSlot(locationId,recordId);
     const recordFields=[prior.transaction_type,prior.material_document||prior.dr_inv_number,prior.po,prior.gr_date,prior.material_number,prior.material_description,prior.vam_number,Math.round(totalPallets),prior.operator,req.user.name,prior.plate_number,remarks,req.user.name,req.user.name];
     if(existingRecord){
-      db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=?,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',archive_status='Archived',assigned_custodian=?,custodian=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-        .run(...recordFields,recordId);
+      db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=?,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',archive_status='Archived',assigned_custodian=?,custodian=?,location_id=?,location_code=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+        .run(...recordFields.slice(0,12),...recordFields.slice(12),locationId,`${location.zone}-${location.shelf}-${location.folder}`,slot.year,slot.month,slot.week,slot.sequence,recordId);
       db.prepare('DELETE FROM record_batches WHERE record_id=?').run(recordId);
     } else {
       db.prepare(`INSERT INTO records
-        (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,archive_status,assigned_custodian,custodian,location_code)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Available','Archived',?,?, '')`)
-        .run(recordId,prior.unique_code,...recordFields.slice(0,12),...recordFields.slice(12));
+        (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,archive_status,assigned_custodian,custodian,location_id,location_code,archive_year,archive_month,archive_week,file_sequence)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Available','Archived',?,?,?,?,?,?,?,?)`)
+        .run(recordId,prior.unique_code,...recordFields.slice(0,12),...recordFields.slice(12),locationId,`${location.zone}-${location.shelf}-${location.folder}`,slot.year,slot.month,slot.week,slot.sequence);
     }
+    db.prepare('UPDATE log_entries SET storage_location_id=? WHERE id=?').run(locationId,prior.id);
+    refreshMonthBinStatus(locationId,slot.year,slot.month);
+    if(existingRecord?.location_id&&existingRecord.location_id!==locationId)refreshMonthBinStatus(existingRecord.location_id,existingRecord.archive_year,existingRecord.archive_month);
 
     for(const side of ['left','right']){
       batchDetails[side].forEach((batch,index)=>{

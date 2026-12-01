@@ -28,7 +28,7 @@ export const PullOutModal: React.FC<PullOutModalProps> = ({
   if (!isOpen) return null;
 
   // Available files that can be requested (or current if preselected)
-  const availableFiles = files.filter(f => f.status === 'Available');
+  const availableFiles = files.filter(f => f.status === 'Available' && f.physicalStatus !== 'Borrowed');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

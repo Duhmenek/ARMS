@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { LogEntry, LogEntryBatchRow, LogEntryBreakdown, LogEntryCompletionInput } from '../../types';
 import { Printer, X, Pencil, Save, Ban } from 'lucide-react';
 import { MasterOptionInput } from '../common/MasterOptionInput';
+import { StorageLocationSelect } from '../common/StorageLocationSelect';
 
 interface LogEntryPrintModalProps {
   entry: LogEntry | null;
@@ -24,12 +25,14 @@ const inspections: { label: string; field: InspectionField }[] = [
 const blankBatch = (): LogEntryBatchRow => ({ batchCode: '', mfgDate: '', sap: '', plCoi: '', sledExp: '' });
 const blankBreakdown = (): LogEntryBreakdown => ({ bagsPerPallet: '', palletsUsed: '', weightPerBag: '', totalQuantity: '' });
 const defaultCompletion = (): LogEntryCompletionInput => ({
+  locationId: '',
   materialCondition: '', truckCvCondition: '', noInfestation: '', truckCvOdor: '', truckCvSeal: '',
   gateIn: '', unloadingStart: '', unloadingEnd: '',
   batchDetails: { left: Array.from({ length: 3 }, blankBatch), right: Array.from({ length: 3 }, blankBatch) },
   breakdown: { left: blankBreakdown(), right: blankBreakdown() }, remarks: '',
 });
 const completionFromEntry = (entry: LogEntry): LogEntryCompletionInput => ({
+  locationId: entry.locationId || '',
   materialCondition: entry.materialCondition || '', truckCvCondition: entry.truckCvCondition || '',
   noInfestation: entry.noInfestation || '', truckCvOdor: entry.truckCvOdor || '', truckCvSeal: entry.truckCvSeal || '',
   gateIn: entry.gateIn || '', unloadingStart: entry.unloadingStart || '', unloadingEnd: entry.unloadingEnd || '',
@@ -209,6 +212,7 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
     setEditing(false);
   };
   const saveAndArchive = async () => {
+    if(!draft.locationId){setError('Select a BIN before saving and archiving this form.');return;}
     setSaving(true);
     setError('');
     try {
@@ -229,7 +233,7 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
         <div className="log-entry-screen-only flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
           <div><h3 className="font-heading text-lg font-bold uppercase text-slate-900">Pre-Print Form Preview</h3><p className="text-xs text-slate-500">Saved as {currentEntry.uniqueCode}{currentEntry.status === 'Archived' ? ' · Archived' : ''}</p></div>
           <div className="flex flex-wrap gap-2">
-            {!editing && currentEntry.status !== 'Archived' && <button type="button" onClick={startEditing} className="flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"><Pencil className="h-4 w-4" />Edit</button>}
+            <button type="button" disabled={editing} onClick={startEditing} className="flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><Pencil className="h-4 w-4" />Edit</button>
             {editing && <>
               <button type="button" disabled={saving} onClick={saveAndArchive} className="flex items-center gap-2 rounded-lg bg-[#0A5C1D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#084917] disabled:opacity-60"><Save className="h-4 w-4" />{saving ? 'Saving…' : 'Save & Archive'}</button>
               <button type="button" disabled={saving} onClick={cancelEditing} className="flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"><Ban className="h-4 w-4" />Cancel</button>
@@ -238,6 +242,11 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
             <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
           </div>
         </div>
+        {editing && <div className="log-entry-screen-only mx-5 border-b border-slate-200 px-0 py-3">
+          <label className="block max-w-xl text-xs font-bold uppercase tracking-wide text-slate-700">Archive BIN
+            <StorageLocationSelect value={draft.locationId} availableOnly onChange={id=>setDraft(current=>({...current,locationId:id}))} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium normal-case tracking-normal" />
+          </label>
+        </div>}
         {error && <p role="alert" className="log-entry-screen-only mx-5 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
 
         <article id="log-entry-print" className="m-4 border border-slate-800 bg-white text-slate-900 sm:m-7">
