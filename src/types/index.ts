@@ -86,6 +86,7 @@ export interface FileRecord {
   physicalStaffName?: string;
   physicalBorrowedAt?: string;
   physicalReturnedAt?: string;
+  physicalBorrowNotes?: string;
   borrowInfo?: {
     borrowerName: string;
     familyName: string;
@@ -196,8 +197,25 @@ export interface LogEntryBreakdown {
   totalQuantity: string;
 }
 
+export interface StorageLocationOption {
+  id: string;
+  zone: string;
+  shelf: string;
+  folder: string;
+  max_capacity: number;
+  year?: number;
+  month?: number;
+  monthCount: number;
+  monthStatus: 'Open' | 'Archived';
+  available: boolean;
+  weekCounts?: Record<number, number>;
+}
+
 export interface LogEntryCompletionInput {
   locationId: string;
+  archiveYear?: number;
+  archiveMonth?: number;
+  archiveWeek?: number;
   materialCondition: 'OK' | 'NOT OK' | '';
   truckCvCondition: 'OK' | 'NOT OK' | '';
   noInfestation: 'OK' | 'NOT OK' | '';
@@ -213,7 +231,7 @@ export interface LogEntryCompletionInput {
 
 export type LogEntryCreateInput = Pick<LogEntry,
   'transactionType' | 'materialNumber' | 'materialDescription' | 'date' | 'po' |
-  'drInvNumber' | 'proNumber' | 'vamNumber' | 'plateNumber' | 'operator'
+  'drInvNumber' | 'proNumber' | 'vamNumber' | 'plateNumber' | 'operator' | 'locationId'
 >;
 
 export interface ActivityItem {

@@ -56,8 +56,18 @@ CREATE TABLE IF NOT EXISTS records (
   month_bin_status TEXT NOT NULL DEFAULT 'Open',
   physical_status TEXT NOT NULL DEFAULT 'Stored', physical_staff_name TEXT,
   physical_borrowed_at TEXT, physical_returned_at TEXT,
+  physical_borrow_notes TEXT NOT NULL DEFAULT '',
   assigned_custodian TEXT NOT NULL DEFAULT '', custodian TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS month_bin_archives (
+  location_id TEXT NOT NULL REFERENCES storage_locations(id) ON DELETE CASCADE,
+  archive_year INTEGER NOT NULL,
+  archive_month INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Open' CHECK(status IN ('Open','Archived')),
+  file_count INTEGER NOT NULL DEFAULT 0,
+  archived_at TEXT,
+  PRIMARY KEY(location_id, archive_year, archive_month)
 );
 CREATE INDEX IF NOT EXISTS records_search ON records(arms_ref,transaction_type,status,gr_date);
 CREATE TABLE IF NOT EXISTS record_batches (
@@ -203,11 +213,20 @@ ensureColumns('records', {
   month_bin_status: "TEXT NOT NULL DEFAULT 'Open'",
   physical_status: "TEXT NOT NULL DEFAULT 'Stored'", physical_staff_name: 'TEXT',
   physical_borrowed_at: 'TEXT', physical_returned_at: 'TEXT',
+  physical_borrow_notes: "TEXT NOT NULL DEFAULT ''",
 });
 sqlite.exec(`UPDATE records SET physical_status='Borrowed',
   physical_staff_name=COALESCE((SELECT given_name||' '||family_name FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_staff_name),
   physical_borrowed_at=COALESCE((SELECT COALESCE(approved_date,created_at) FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_borrowed_at,updated_at)
   WHERE status='Borrowed' AND physical_status<>'Borrowed'`);
+
+// Seed default storage BINs only on fresh/unconfigured databases so dropdowns work immediately.
+if (sqlite.prepare('SELECT COUNT(*) AS count FROM storage_locations').get().count === 0) {
+  const seedLocation = sqlite.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity) VALUES(?,?,?,?,28)');
+  seedLocation.run(crypto.randomUUID(), 'Zone A', 'Shelf 1', 'BIN-01');
+  seedLocation.run(crypto.randomUUID(), 'Zone A', 'Shelf 1', 'BIN-02');
+  seedLocation.run(crypto.randomUUID(), 'Zone A', 'Shelf 2', 'BIN-01');
+}
 
 // Place legacy records into the new month/week view without changing their BIN.
 const legacyRecords = sqlite.prepare(`SELECT id,location_id,created_at FROM records
@@ -226,9 +245,56 @@ for (const record of legacyRecords) {
 }
 for (const bin of sqlite.prepare(`SELECT location_id,archive_year,archive_month,COUNT(*) AS n FROM records
   WHERE archive_year IS NOT NULL GROUP BY location_id,archive_year,archive_month`).all()) {
-  if (bin.n >= 28) sqlite.prepare(`UPDATE records SET month_bin_status='Archived'
-    WHERE location_id IS ? AND archive_year=? AND archive_month=?`).run(bin.location_id,bin.archive_year,bin.archive_month);
+  const isArchived = bin.n >= 28;
+  sqlite.prepare(`UPDATE records SET month_bin_status=?
+    WHERE location_id IS ? AND archive_year=? AND archive_month=?`).run(isArchived ? 'Archived' : 'Open',bin.location_id,bin.archive_year,bin.archive_month);
+  if (bin.location_id) {
+    sqlite.prepare(`INSERT INTO month_bin_archives(location_id,archive_year,archive_month,status,file_count,archived_at)
+      VALUES(?,?,?,?,?,CASE WHEN ?='Archived' THEN CURRENT_TIMESTAMP ELSE NULL END)
+      ON CONFLICT(location_id,archive_year,archive_month) DO UPDATE SET
+        status=excluded.status,
+        file_count=excluded.file_count,
+        archived_at=COALESCE(month_bin_archives.archived_at, excluded.archived_at)`).run(
+      bin.location_id, bin.archive_year, bin.archive_month, isArchived ? 'Archived' : 'Open', bin.n, isArchived ? 'Archived' : 'Open'
+    );
+  }
 }
+
+sqlite.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS records_bin_slot_unique
+  ON records(location_id, archive_year, archive_month, archive_week, file_sequence)
+  WHERE location_id IS NOT NULL AND archive_year IS NOT NULL AND archive_month IS NOT NULL AND archive_week IS NOT NULL AND file_sequence IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS records_enforce_week_capacity_insert
+  BEFORE INSERT ON records
+  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL AND NEW.archive_week IS NOT NULL
+BEGIN
+  SELECT CASE
+    WHEN NEW.archive_week < 1 OR NEW.archive_week > 4 THEN RAISE(ABORT, 'Archive week must be between 1 and 4')
+    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 7) THEN RAISE(ABORT, 'File slot must be between 1 and 7')
+    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week) >= 7
+      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 7 files')
+    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month) >= 28
+      THEN RAISE(ABORT, 'Month Year BIN is archived at 28/28 files')
+  END;
+END;
+CREATE TRIGGER IF NOT EXISTS records_enforce_week_capacity_update
+  BEFORE UPDATE OF location_id, archive_year, archive_month, archive_week, file_sequence ON records
+  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL AND NEW.archive_week IS NOT NULL
+    AND (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month OR OLD.archive_week IS NOT NEW.archive_week OR OLD.file_sequence IS NOT NEW.file_sequence)
+BEGIN
+  SELECT CASE
+    WHEN OLD.physical_status = 'Borrowed' THEN RAISE(ABORT, 'A borrowed file is locked to its physical BIN slot until returned')
+    WHEN NEW.archive_week < 1 OR NEW.archive_week > 4 THEN RAISE(ABORT, 'Archive week must be between 1 and 4')
+    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 7) THEN RAISE(ABORT, 'File slot must be between 1 and 7')
+    WHEN (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month OR OLD.archive_week IS NOT NEW.archive_week)
+      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week AND id <> OLD.id) >= 7
+      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 7 files')
+    WHEN (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month)
+      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND id <> OLD.id) >= 28
+      THEN RAISE(ABORT, 'Month Year BIN is archived at 28/28 files')
+  END;
+END;
+`);
 
 // Ensure the documented local administrator can authenticate. Preserve a
 // working password hash and only replace missing/invalid credentials.

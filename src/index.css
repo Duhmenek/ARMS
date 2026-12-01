@@ -89,6 +89,20 @@
   body:has(#log-entry-print) *:not(:has(#log-entry-print)):not(#log-entry-print):not(#log-entry-print *) { display: none !important; }
   body:has(#log-entry-print) *:has(#log-entry-print):not(#log-entry-print) { display: contents !important; }
   #log-entry-print, #log-entry-print * { visibility: visible !important; }
+  body:has(#record-sheet-print) * { visibility: hidden !important; }
+  body:has(#record-sheet-print) *:not(:has(#record-sheet-print)):not(#record-sheet-print):not(#record-sheet-print *) { display: none !important; }
+  body:has(#record-sheet-print) *:has(#record-sheet-print):not(#record-sheet-print) { display: contents !important; }
+  #record-sheet-print, #record-sheet-print * { visibility: visible !important; }
+  #record-sheet-print {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
   #log-entry-print {
     display: block !important;
     position: static !important;

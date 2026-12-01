@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ClipboardPenLine } from 'lucide-react';
 import { LogEntry, LogEntryCreateInput, TransactionType } from '../../types';
 import { MasterOptionInput } from '../common/MasterOptionInput';
+import { StorageLocationSelect } from '../common/StorageLocationSelect';
 
 interface LogEntryFormProps {
   onSave: (entry: LogEntryCreateInput) => Promise<LogEntry>;
@@ -11,7 +12,7 @@ interface LogEntryFormProps {
 const today = () => new Date().toISOString().slice(0, 10);
 const emptyEntry = (): LogEntryCreateInput => ({
   transactionType: 'Inbound', materialNumber: '', materialDescription: '', date: today(), drInvNumber: '',
-  vamNumber: '', operator: '', po: '', proNumber: '', plateNumber: '',
+  vamNumber: '', operator: '', po: '', proNumber: '', plateNumber: '', locationId: '',
 });
 const fieldClass = 'mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-normal normal-case tracking-normal text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]';
 const labelClass = 'block text-[11px] font-bold uppercase tracking-wider text-slate-700';
@@ -45,6 +46,7 @@ export const LogEntryModal: React.FC<LogEntryFormProps> = ({ onSave, onSaved }) 
         <label className={labelClass}>PO / OBD No.<input required value={form.po} onChange={event => setField('po', event.target.value)} className={fieldClass} /></label>
         <label className={labelClass}>PRO No.<input required value={form.proNumber} onChange={event => setField('proNumber', event.target.value)} className={fieldClass} /></label>
         <label className={labelClass}>PL/CV No.<MasterOptionInput category="plate_number" label="Plate number" value={form.plateNumber} onChange={value=>setField('plateNumber',value)} className={fieldClass} /></label>
+        <label className={`${labelClass} sm:col-span-2`}>Storage BIN (Pre-Assign)<StorageLocationSelect allowEmpty availableOnly value={form.locationId || ''} onChange={id => setField('locationId', id)} label="Pre-Print Storage BIN" className={fieldClass} /></label>
       </div>
       {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
       <div className="flex justify-end border-t border-slate-100 pt-4"><button type="submit" disabled={saving} className="rounded-lg bg-[#0A5C1D] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#084917] disabled:cursor-wait disabled:opacity-60">{saving ? 'Saving…' : 'Save Entry'}</button></div>

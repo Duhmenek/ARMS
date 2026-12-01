@@ -80,6 +80,11 @@ export const PublishConfirmationModal: React.FC<PublishConfirmationModalProps> =
               <div>
                 <span className="text-slate-400 block text-[10px] uppercase font-bold">Storage Location</span>
                 <span className="font-bold text-slate-800">{record.location.code} ({record.location.zone})</span>
+                {record.archiveWeek && (
+                  <span className="block text-[10px] text-[#0A5C1D] font-semibold">
+                    Week {record.archiveWeek} · Slot {String(record.fileSequence || 1).padStart(2, '0')}
+                  </span>
+                )}
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px] uppercase font-bold">Transaction</span>
@@ -87,7 +92,7 @@ export const PublishConfirmationModal: React.FC<PublishConfirmationModalProps> =
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px] uppercase font-bold">Retention Due</span>
-                <span className="font-semibold text-slate-800">{record.retentionDate}</span>
+                <span className="font-semibold text-slate-800">{record.retentionDate || 'N/A'}</span>
               </div>
             </div>
           </div>

@@ -3,6 +3,7 @@ import { LogEntry, LogEntryBatchRow, LogEntryBreakdown, LogEntryCompletionInput 
 import { Printer, X, Pencil, Save, Ban } from 'lucide-react';
 import { MasterOptionInput } from '../common/MasterOptionInput';
 import { StorageLocationSelect } from '../common/StorageLocationSelect';
+import { useApp } from '../../context/AppContext';
 
 interface LogEntryPrintModalProps {
   entry: LogEntry | null;
@@ -26,13 +27,15 @@ const blankBatch = (): LogEntryBatchRow => ({ batchCode: '', mfgDate: '', sap: '
 const blankBreakdown = (): LogEntryBreakdown => ({ bagsPerPallet: '', palletsUsed: '', weightPerBag: '', totalQuantity: '' });
 const defaultCompletion = (): LogEntryCompletionInput => ({
   locationId: '',
+  archiveWeek: undefined,
   materialCondition: '', truckCvCondition: '', noInfestation: '', truckCvOdor: '', truckCvSeal: '',
   gateIn: '', unloadingStart: '', unloadingEnd: '',
   batchDetails: { left: Array.from({ length: 3 }, blankBatch), right: Array.from({ length: 3 }, blankBatch) },
   breakdown: { left: blankBreakdown(), right: blankBreakdown() }, remarks: '',
 });
-const completionFromEntry = (entry: LogEntry): LogEntryCompletionInput => ({
+const completionFromEntry = (entry: LogEntry, archiveWeek?: number): LogEntryCompletionInput => ({
   locationId: entry.locationId || '',
+  archiveWeek,
   materialCondition: entry.materialCondition || '', truckCvCondition: entry.truckCvCondition || '',
   noInfestation: entry.noInfestation || '', truckCvOdor: entry.truckCvOdor || '', truckCvSeal: entry.truckCvSeal || '',
   gateIn: entry.gateIn || '', unloadingStart: entry.unloadingStart || '', unloadingEnd: entry.unloadingEnd || '',
@@ -146,22 +149,34 @@ const CalculationField: React.FC<{
 );
 
 export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, onClose, onSaveArchive }) => {
+  const { storageLocations, files } = useApp();
   const [displayEntry, setDisplayEntry] = useState<LogEntry | null>(entry);
   const [draft, setDraft] = useState<LogEntryCompletionInput>(defaultCompletion);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const currentEntry = displayEntry?.id === entry?.id ? displayEntry : entry;
+  const linkedRecord = currentEntry ? files.find(f => f.armsRef === currentEntry.uniqueCode) : undefined;
+
   useEffect(() => {
     setDisplayEntry(entry);
-    setDraft(entry ? completionFromEntry(entry) : defaultCompletion());
+    const linked = entry ? files.find(f => f.armsRef === entry.uniqueCode) : undefined;
+    setDraft(entry ? completionFromEntry(entry, linked?.archiveWeek) : defaultCompletion());
     setEditing(false);
     setError('');
   }, [entry?.id]);
 
-  const currentEntry = displayEntry?.id === entry?.id ? displayEntry : entry;
   const dwellMinutes = dwellForTimes(draft.gateIn, draft.unloadingEnd);
   if (!currentEntry) return null;
+
+  const selectedLocation = storageLocations.find(loc => loc.id === draft.locationId);
+  const selectedWeekCounts = selectedLocation?.weekCounts || { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const isKeepingExistingSlot = Boolean(
+    linkedRecord &&
+    linkedRecord.location.id === draft.locationId &&
+    (!draft.archiveWeek || draft.archiveWeek === linkedRecord.archiveWeek)
+  );
 
   const field = (label: string, value: string, className = '') => (
     <div className={`${fieldCell} ${className}`}>
@@ -202,23 +217,31 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
   };
 
   const startEditing = () => {
-    setDraft(completionFromEntry(currentEntry));
+    setDraft(completionFromEntry(currentEntry, linkedRecord?.archiveWeek));
     setError('');
     setEditing(true);
   };
   const cancelEditing = () => {
-    setDraft(completionFromEntry(currentEntry));
+    setDraft(completionFromEntry(currentEntry, linkedRecord?.archiveWeek));
     setError('');
     setEditing(false);
   };
   const saveAndArchive = async () => {
     if(!draft.locationId){setError('Select a BIN before saving and archiving this form.');return;}
+    if(selectedLocation && !selectedLocation.available && !isKeepingExistingSlot){
+      setError('This Month Year BIN is Archived (28 / 28 files) and sealed against new insertions.');
+      return;
+    }
+    if(draft.archiveWeek && (selectedWeekCounts[draft.archiveWeek] || 0) >= 7 && !(linkedRecord && linkedRecord.location.id === draft.locationId && linkedRecord.archiveWeek === draft.archiveWeek)){
+      setError(`Week ${draft.archiveWeek} is full (7 / 7 files). Maximum 7 files allowed per Week folder.`);
+      return;
+    }
     setSaving(true);
     setError('');
     try {
       const saved = await onSaveArchive(currentEntry.id, draft);
       setDisplayEntry(saved);
-      setDraft(completionFromEntry(saved));
+      setDraft(completionFromEntry(saved, draft.archiveWeek || linkedRecord?.archiveWeek));
       setEditing(false);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not archive this form.');
@@ -231,7 +254,14 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
     <div className="log-entry-print-modal fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/60 p-3 backdrop-blur-sm sm:p-5">
       <div className="log-entry-print-panel my-auto w-full max-w-4xl rounded-xl bg-white shadow-2xl">
         <div className="log-entry-screen-only flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
-          <div><h3 className="font-heading text-lg font-bold uppercase text-slate-900">Pre-Print Form Preview</h3><p className="text-xs text-slate-500">Saved as {currentEntry.uniqueCode}{currentEntry.status === 'Archived' ? ' · Archived' : ''}</p></div>
+          <div>
+            <h3 className="font-heading text-lg font-bold uppercase text-slate-900">Pre-Print Form Preview</h3>
+            <p className="text-xs text-slate-500">
+              Saved as {currentEntry.uniqueCode}
+              {currentEntry.status === 'Archived' ? ' · Archived' : ''}
+              {linkedRecord?.location?.code ? ` · BIN ${linkedRecord.location.code} (Week ${linkedRecord.archiveWeek || 1} · Slot ${String(linkedRecord.fileSequence || 1).padStart(2, '0')})` : ''}
+            </p>
+          </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={editing} onClick={startEditing} className="flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><Pencil className="h-4 w-4" />Edit</button>
             {editing && <>
@@ -242,9 +272,28 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
             <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
           </div>
         </div>
-        {editing && <div className="log-entry-screen-only mx-5 border-b border-slate-200 px-0 py-3">
-          <label className="block max-w-xl text-xs font-bold uppercase tracking-wide text-slate-700">Archive BIN
+        {editing && <div className="log-entry-screen-only mx-5 grid grid-cols-1 gap-3 border-b border-slate-200 px-0 py-3 sm:grid-cols-2">
+          <label className="block text-xs font-bold uppercase tracking-wide text-slate-700">Archive BIN
             <StorageLocationSelect value={draft.locationId} availableOnly onChange={id=>setDraft(current=>({...current,locationId:id}))} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium normal-case tracking-normal" />
+          </label>
+          <label className="block text-xs font-bold uppercase tracking-wide text-slate-700">Week Folder (Max 7 files / week)
+            <select
+              value={draft.archiveWeek ?? ''}
+              onChange={e => setDraft(current => ({ ...current, archiveWeek: e.target.value ? Number(e.target.value) : undefined }))}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium normal-case tracking-normal"
+            >
+              <option value="">Auto-assign next open slot</option>
+              {[1, 2, 3, 4].map(week => {
+                const count = selectedWeekCounts[week] || 0;
+                const sameWeek = Boolean(linkedRecord && linkedRecord.location.id === draft.locationId && linkedRecord.archiveWeek === week);
+                const full = count >= 7 && !sameWeek;
+                return (
+                  <option key={week} value={week} disabled={full}>
+                    Week {week} ({count}/7 files{full ? ' · Full' : ''})
+                  </option>
+                );
+              })}
+            </select>
           </label>
         </div>}
         {error && <p role="alert" className="log-entry-screen-only mx-5 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}

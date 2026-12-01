@@ -22,15 +22,26 @@ interface RecordDetailDrawerProps {
   onClose: () => void;
   onRequestBorrow: (record: FileRecord) => void;
   onOpenArchivedForm: (entry: LogEntry) => void;
+  onOpenPhysicalBorrow: (record: FileRecord) => void;
+  onPrintRecord: (record: FileRecord) => void;
 }
+
+const formatTimestamp = (value?: string) => {
+  if (!value) return '';
+  const normalized = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+};
 
 export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
   record,
   onClose,
   onRequestBorrow,
-  onOpenArchivedForm
+  onOpenArchivedForm,
+  onOpenPhysicalBorrow,
+  onPrintRecord
 }) => {
-  const { returnBorrowedFile, markPhysicalBorrowed, markPhysicalReturned, currentUser } = useApp();
+  const { returnBorrowedFile, markPhysicalReturned } = useApp();
 
   if (!record) return null;
 
@@ -38,12 +49,11 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
   const isPending = record.status === 'Pending';
 
   const handleReturn = () => {
-    const returned = record.status === 'Borrowed' ? returnBorrowedFile(record.armsRef) : markPhysicalReturned(record.id);
+    const returned = record.physicalStatus === 'Borrowed' ? markPhysicalReturned(record.id) : returnBorrowedFile(record.armsRef);
     returned.then(onClose).catch(error => window.alert(error instanceof Error ? error.message : 'Could not mark file returned'));
   };
   const handleMarkBorrowed = () => {
-    const staffName=window.prompt('Staff name for physical file custody:')?.trim();
-    if(staffName)markPhysicalBorrowed(record.id,staffName).then(onClose).catch(error=>window.alert(error instanceof Error?error.message:'Could not mark file borrowed'));
+    onOpenPhysicalBorrow(record);
   };
 
   return (
@@ -95,51 +105,64 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
                 </span>
               )}
               <span className={`ml-2 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${isBorrowed?'bg-rose-100 text-rose-700':'bg-emerald-100 text-emerald-800'}`}>{record.physicalStatus || (record.status==='Borrowed'?'Borrowed':'Stored')}</span>
-              {record.physicalBorrowedAt && <p className="mt-1 text-right text-[10px] text-slate-500">{record.physicalStaffName} · Borrowed {new Date(record.physicalBorrowedAt.replace(' ','T')+'Z').toLocaleString()}{record.physicalReturnedAt?` · Returned ${new Date(record.physicalReturnedAt.replace(' ','T')+'Z').toLocaleString()}`:''}</p>}
+              {record.physicalBorrowedAt && <p className="mt-1 text-right text-[10px] text-slate-500">{record.physicalStaffName} · Borrowed {formatTimestamp(record.physicalBorrowedAt)}{record.physicalReturnedAt?` · Returned ${formatTimestamp(record.physicalReturnedAt)}`:''}</p>}
             </div>
           </div>
 
           {/* Body Content */}
           <div className="p-6 space-y-6 text-sm">
-            {record.archivedLogEntry && (
+            <div className="flex flex-wrap gap-2">
+              {record.archivedLogEntry && (
+                <button
+                  type="button"
+                  onClick={() => onOpenArchivedForm(record.archivedLogEntry!)}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#0A5C1D] px-4 py-3 text-sm font-bold text-white hover:bg-[#084917]"
+                >
+                  <Printer className="h-4 w-4" /> View / Print Authority to Receive
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => onOpenArchivedForm(record.archivedLogEntry!)}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0A5C1D] px-4 py-3 text-sm font-bold text-white hover:bg-[#084917]"
+                onClick={() => onPrintRecord(record)}
+                className="flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
               >
-                <Printer className="h-4 w-4" /> View / Print Authority to Receive
+                <Printer className="h-4 w-4 text-[#0A5C1D]" /> Print Record Sheet
               </button>
-            )}
+            </div>
             {/* If Borrowed: Active Custody Alert Card */}
-            {isBorrowed && record.borrowInfo && (
+            {isBorrowed && (
               <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 space-y-3">
                 <div className="flex items-center justify-between text-rose-800">
                   <div className="flex items-center space-x-2 font-bold text-xs uppercase tracking-wider">
                     <FolderMinus className="w-4 h-4" />
-                    <span>Physical File in Circulation</span>
+                    <span>Physical File Borrowed · BIN Slot Locked</span>
                   </div>
                   <span className="font-heading font-bold text-xs">
-                    {record.borrowInfo.transactionSeries}
+                    {record.borrowInfo?.transactionSeries || `Slot ${String(record.fileSequence || 1).padStart(2, '0')}`}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 text-xs text-rose-900 pt-1">
                   <div>
-                    <span className="text-rose-600 block text-[10px] uppercase font-bold">Borrower</span>
-                    <span className="font-semibold">{record.borrowInfo.borrowerName}</span>
+                    <span className="text-rose-600 block text-[10px] uppercase font-bold">Borrower Staff</span>
+                    <span className="font-semibold">{record.physicalStaffName || record.borrowInfo?.borrowerName || '—'}</span>
                   </div>
                   <div>
-                    <span className="text-rose-600 block text-[10px] uppercase font-bold">Designation</span>
-                    <span>{record.borrowInfo.designation}</span>
+                    <span className="text-rose-600 block text-[10px] uppercase font-bold">Borrowed At</span>
+                    <span>{formatTimestamp(record.physicalBorrowedAt) || record.borrowInfo?.approvedDate || record.borrowInfo?.requestDate || '—'}</span>
                   </div>
-                  <div>
-                    <span className="text-rose-600 block text-[10px] uppercase font-bold">Purpose</span>
-                    <span className="font-semibold">{record.borrowInfo.purpose}</span>
-                  </div>
-                  <div>
-                    <span className="text-rose-600 block text-[10px] uppercase font-bold">Approved On</span>
-                    <span>{record.borrowInfo.approvedDate || record.borrowInfo.requestDate}</span>
-                  </div>
+                  {(record.physicalBorrowNotes || record.borrowInfo?.purpose) && (
+                    <div className="col-span-2">
+                      <span className="text-rose-600 block text-[10px] uppercase font-bold">Notes / Purpose</span>
+                      <span className="font-semibold">{record.physicalBorrowNotes || record.borrowInfo?.purpose}</span>
+                    </div>
+                  )}
+                  {record.borrowInfo?.designation && (
+                    <div>
+                      <span className="text-rose-600 block text-[10px] uppercase font-bold">Designation</span>
+                      <span>{record.borrowInfo.designation}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -276,7 +299,7 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
               className="px-5 py-2.5 rounded-lg bg-[#0A5C1D] hover:bg-[#147426] text-white text-xs font-bold uppercase tracking-wider flex items-center space-x-2 transition-colors shadow-sm"
             >
               <RotateCcw className="w-4 h-4 text-[#A8E0A8]" />
-              <span>Check-In / Return File</span>
+              <span>Mark as Returned</span>
             </button>
           ) : isPending ? (
             <span className="text-xs text-amber-700 font-semibold px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200">

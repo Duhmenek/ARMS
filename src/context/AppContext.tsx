@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, json } from '../services/api';
-import { FileRecord, NotificationItem, DailyLogCount, LogEntry, LogEntryCreateInput, LogEntryCompletionInput, ActivityItem, ActiveUserPresence, User, BorrowRequest } from '../types';
+import { FileRecord, NotificationItem, DailyLogCount, LogEntry, LogEntryCreateInput, LogEntryCompletionInput, ActivityItem, ActiveUserPresence, User, BorrowRequest, StorageLocationOption } from '../types';
 
 interface AppContextType {
   currentUser: User | null; isAuthenticated: boolean; authLoading: boolean; authError: string | null;
@@ -8,10 +8,11 @@ interface AppContextType {
   logout: () => Promise<void>; resetPassword: (email: string) => Promise<void>;
   activeTab: string; setActiveTab: (tab: string) => void; sidebarOpen: boolean;
   setSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
-  files: FileRecord[]; borrowRequests: BorrowRequest[];
+  files: FileRecord[]; borrowRequests: BorrowRequest[]; storageLocations: StorageLocationOption[];
+  refreshStorageLocations: () => Promise<void>;
   addFileRecord: (data: any) => Promise<FileRecord>; updateFileRecord: (id: string, updates: Partial<FileRecord>) => Promise<void>;
   deleteFileRecord: (id: string) => Promise<void>; returnBorrowedFile: (armsRef: string) => Promise<void>;
-  markPhysicalBorrowed: (id: string, staffName: string) => Promise<void>; markPhysicalReturned: (id: string) => Promise<void>;
+  markPhysicalBorrowed: (id: string, staffName: string, notes?: string, borrowedAt?: string) => Promise<void>; markPhysicalReturned: (id: string) => Promise<void>;
   submitBorrowRequest: (params: {armsRef:string;familyName:string;givenName:string;designation:string;purpose:string;date:string}) => Promise<{transactionSeries:string;armsRef:string}>;
   logEntries: LogEntry[]; createLogEntry: (entry: LogEntryCreateInput) => Promise<LogEntry>; archiveLogEntry: (id:string,completion:LogEntryCompletionInput)=>Promise<LogEntry>;
   approveBorrowRequest: (notificationId: string) => Promise<void>; rejectBorrowRequest: (notificationId: string) => Promise<void>;
@@ -22,7 +23,7 @@ interface AppContextType {
   kpiMetrics: {transactions:number;pendingForLog:number;borrowed:number;activeUsers:number;transactionsDelta:string;pendingForLogDelta:string;borrowedDelta:string;activeUsersDelta:string};
   toastMessage: string | null; showToast: (msg:string)=>void;
 }
-interface LocalData { user:User; records:FileRecord[]; requests:BorrowRequest[]; notifications:NotificationItem[]; dailyLogs:DailyLogCount[]; logEntries:LogEntry[]; activities:ActivityItem[]; activeUsers:ActiveUserPresence[] }
+interface LocalData { user:User; records:FileRecord[]; requests:BorrowRequest[]; notifications:NotificationItem[]; dailyLogs:DailyLogCount[]; logEntries:LogEntry[]; activities:ActivityItem[]; activeUsers:ActiveUserPresence[]; storageLocations?:StorageLocationOption[] }
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) => {
@@ -34,6 +35,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   const [toastMessage,setToastMessage]=useState<string|null>(null);
   const [files,setFiles]=useState<FileRecord[]>([]);
   const [borrowRequests,setBorrowRequests]=useState<BorrowRequest[]>([]);
+  const [storageLocations,setStorageLocations]=useState<StorageLocationOption[]>([]);
   const [notifications,setNotifications]=useState<NotificationItem[]>([]);
   const [dailyLogs,setDailyLogs]=useState<DailyLogCount[]>([]);
   const [logEntries,setLogEntries]=useState<LogEntry[]>([]);
@@ -44,10 +46,15 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
 
   const applyData=(data:LocalData)=>{
     setCurrentUser(data.user);setFiles(data.records||[]);setBorrowRequests(data.requests||[]);
+    if(data.storageLocations)setStorageLocations(data.storageLocations);
     setNotifications(data.notifications||[]);setDailyLogs(data.dailyLogs||[]);setLogEntries(data.logEntries||[]);setActivities(data.activities||[]);setActiveUsers(data.activeUsers||[]);
   };
   const refreshData=useCallback(async()=>{
     const data=await api<LocalData>('/private/data'); applyData(data);
+  },[]);
+  const refreshStorageLocations=useCallback(async()=>{
+    const locs=await api<StorageLocationOption[]>('/storage-locations');
+    setStorageLocations(locs);
   },[]);
 
   useEffect(()=>{
@@ -69,7 +76,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
     try{const data=await api<{user:User}>('/login',json('POST',{username,password}));setCurrentUser(data.user);setAuthError(null);await refreshData();}
     catch(error){const message=error instanceof Error?error.message:'Local sign in failed';setAuthError(message);throw error;}
   };
-  const logout=async()=>{try{await api('/logout',json('POST'));}finally{setCurrentUser(null);setFiles([]);setBorrowRequests([]);setNotifications([]);setDailyLogs([]);setLogEntries([]);setActivities([]);setActiveUsers([]);}};
+  const logout=async()=>{try{await api('/logout',json('POST'));}finally{setCurrentUser(null);setFiles([]);setBorrowRequests([]);setStorageLocations([]);setNotifications([]);setDailyLogs([]);setLogEntries([]);setActivities([]);setActiveUsers([]);}};
   const resetPassword=async(_email:string)=>{throw new Error('Password resets are managed locally by your ARMS administrator.');};
   const addFileRecord=async(data:any):Promise<FileRecord>=>{const record=await api<FileRecord>('/private/records',json('POST',data));await refreshData();showToast(`Record ${record.armsRef} published successfully`);return record;};
   const updateFileRecord=async(id:string,updates:Partial<FileRecord>)=>{const existing=files.find(file=>file.id===id);if(!existing)throw new Error('Record not found');await api(`/private/records/${encodeURIComponent(id)}`,json('PUT',{...existing,...updates}));await refreshData();};
@@ -79,8 +86,8 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   const approveBorrowRequest=(id:string)=>decision(id,'approve');
   const rejectBorrowRequest=(id:string)=>decision(id,'reject');
   const returnBorrowedFile=async(armsRef:string)=>{await api(`/private/records/${encodeURIComponent(armsRef)}/return`,json('POST'));await refreshData();showToast(`File ${armsRef} checked in`);};
-  const markPhysicalBorrowed=async(id:string,staffName:string)=>{await api(`/private/records/${encodeURIComponent(id)}/physical-borrow`,json('POST',{staffName}));await refreshData();showToast('File marked as borrowed');};
-  const markPhysicalReturned=async(id:string)=>{await api(`/private/records/${encodeURIComponent(id)}/physical-return`,json('POST'));await refreshData();showToast('File marked as returned to its BIN');};
+  const markPhysicalBorrowed=async(id:string,staffName:string,notes='',borrowedAt='')=>{await api(`/private/records/${encodeURIComponent(id)}/physical-borrow`,json('POST',{staffName,notes,borrowedAt}));await refreshData();showToast('File marked as borrowed & BIN slot locked');};
+  const markPhysicalReturned=async(id:string)=>{await api(`/private/records/${encodeURIComponent(id)}/physical-return`,json('POST'));await refreshData();showToast('File marked as returned to its original BIN slot');};
   const markNotificationRead=async(id:string)=>{await api(`/private/notifications/${encodeURIComponent(id)}`,json('PATCH',{isRead:true}));await refreshData();};
   const markAllNotificationsRead=async()=>{await Promise.all(notifications.filter(n=>!n.isRead).map(n=>api(`/private/notifications/${encodeURIComponent(n.id)}`,json('PATCH',{isRead:true}))));await refreshData();};
   const toggleStarNotification=async(id:string)=>{const item=notifications.find(n=>n.id===id);if(!item)return;await api(`/private/notifications/${encodeURIComponent(id)}`,json('PATCH',{isStarred:!item.isStarred}));await refreshData();};
@@ -89,10 +96,10 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   const createLogEntry=async(entry:LogEntryCreateInput):Promise<LogEntry>=>{const saved=await api<LogEntry>('/private/log-entries',json('POST',entry));await refreshData();showToast(`Pre-Print Form ${saved.uniqueCode} saved`);return saved;};
   const archiveLogEntry=async(id:string,completion:LogEntryCompletionInput):Promise<LogEntry>=>{const saved=await api<LogEntry>(`/private/log-entries/${encodeURIComponent(id)}/archive`,json('POST',completion));await refreshData();showToast(`Authority to Receive ${saved.uniqueCode} archived`);return saved;};
 
-  const borrowed=files.filter(file=>file.status==='Borrowed').length;
+  const borrowed=files.filter(file=>file.status==='Borrowed'||file.physicalStatus==='Borrowed').length;
   const pendingForLog=dailyLogs[0]?dailyLogs[0].inbound+dailyLogs[0].outbound+dailyLogs[0].scrap+dailyLogs[0].inventory:0;
   const kpiMetrics={transactions:files.length,pendingForLog,borrowed,activeUsers:activeUsers.length,transactionsDelta:'Live local data',pendingForLogDelta:'Live local data',borrowedDelta:'Live local data',activeUsersDelta:`${activeUsers.length} online`};
-  const value:AppContextType={currentUser,isAuthenticated:!!currentUser,authLoading,authError,clearAuthError,login,logout,resetPassword,activeTab,setActiveTab,sidebarOpen,setSidebarOpen,files,borrowRequests,addFileRecord,updateFileRecord,deleteFileRecord,returnBorrowedFile,markPhysicalBorrowed,markPhysicalReturned,submitBorrowRequest,approveBorrowRequest,rejectBorrowRequest,notifications,unreadCount:notifications.filter(n=>!n.isRead).length,markNotificationRead,markAllNotificationsRead,toggleStarNotification,logEntries,createLogEntry,archiveLogEntry,deleteNotification,dailyLogs,addDailyLog,activities,activeUsers,kpiMetrics,toastMessage,showToast};
+  const value:AppContextType={currentUser,isAuthenticated:!!currentUser,authLoading,authError,clearAuthError,login,logout,resetPassword,activeTab,setActiveTab,sidebarOpen,setSidebarOpen,files,borrowRequests,storageLocations,refreshStorageLocations,addFileRecord,updateFileRecord,deleteFileRecord,returnBorrowedFile,markPhysicalBorrowed,markPhysicalReturned,submitBorrowRequest,approveBorrowRequest,rejectBorrowRequest,notifications,unreadCount:notifications.filter(n=>!n.isRead).length,markNotificationRead,markAllNotificationsRead,toggleStarNotification,logEntries,createLogEntry,archiveLogEntry,deleteNotification,dailyLogs,addDailyLog,activities,activeUsers,kpiMetrics,toastMessage,showToast};
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 export const useApp=()=>{const context=useContext(AppContext);if(!context)throw new Error('useApp must be used within an AppProvider');return context;};

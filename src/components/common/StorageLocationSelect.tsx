@@ -1,27 +1,77 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { useApp } from '../../context/AppContext';
+import { StorageLocationOption } from '../../types';
 
-export interface StorageLocationOption {
-  id: string; zone: string; shelf: string; folder: string; max_capacity: number;
-  monthCount: number; monthStatus: 'Open' | 'Archived'; available: boolean;
-}
+export type { StorageLocationOption };
+
 interface Props {
   value: string;
   onChange: (id: string, location?: StorageLocationOption) => void;
   label?: string;
   className?: string;
   includeAll?: boolean;
+  allowEmpty?: boolean;
+  emptyLabel?: string;
   availableOnly?: boolean;
 }
 
-export const StorageLocationSelect: React.FC<Props> = ({ value, onChange, label = 'BIN', className = '', includeAll = false, availableOnly = false }) => {
-  const [locations, setLocations] = useState<StorageLocationOption[]>([]);
-  useEffect(() => { api<StorageLocationOption[]>('/storage-locations').then(setLocations).catch(() => setLocations([])); }, []);
-  const choices = availableOnly ? locations.filter(location => location.available || location.id === value) : locations;
-  return <select aria-label={label} value={value} onChange={event => { const id=event.target.value; onChange(id,locations.find(location=>location.id===id)); }} className={className} required={!includeAll}>
-    {includeAll ? <option value="">All BINs</option> : <option value="" disabled={locations.length===0}>{locations.length?'Select BIN':'No BINs configured — add one in Storage'}</option>}
-    {choices.map(location => <option key={location.id} value={location.id} disabled={availableOnly && !location.available && location.id!==value}>
-      {location.zone} / {location.shelf} / {location.folder} ({location.monthCount}/28{location.monthStatus==='Archived'?' · Archived':''})
-    </option>)}
-  </select>;
+export const StorageLocationSelect: React.FC<Props> = ({
+  value,
+  onChange,
+  label = 'BIN',
+  className = '',
+  includeAll = false,
+  allowEmpty = false,
+  emptyLabel = 'Assign BIN later (optional)',
+  availableOnly = false,
+}) => {
+  const { storageLocations } = useApp();
+  const [fallbackLocations, setFallbackLocations] = useState<StorageLocationOption[]>([]);
+
+  useEffect(() => {
+    if (storageLocations.length === 0) {
+      api<StorageLocationOption[]>('/storage-locations')
+        .then(setFallbackLocations)
+        .catch(() => setFallbackLocations([]));
+    }
+  }, [storageLocations.length]);
+
+  const locations = storageLocations.length > 0 ? storageLocations : fallbackLocations;
+  const choices = availableOnly
+    ? locations.filter(location => location.available || location.id === value)
+    : locations;
+
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={event => {
+        const id = event.target.value;
+        onChange(id, locations.find(location => location.id === id));
+      }}
+      className={className}
+      required={!includeAll && !allowEmpty}
+    >
+      {includeAll ? (
+        <option value="">All BINs</option>
+      ) : allowEmpty ? (
+        <option value="">{locations.length ? emptyLabel : 'No BINs configured — add one in Reports > Storage'}</option>
+      ) : (
+        <option value="" disabled={locations.length === 0}>
+          {locations.length ? 'Select BIN' : 'No BINs configured — add one in Storage'}
+        </option>
+      )}
+      {choices.map(location => (
+        <option
+          key={location.id}
+          value={location.id}
+          disabled={availableOnly && !location.available && location.id !== value}
+        >
+          {location.zone} / {location.shelf} / {location.folder} ({location.monthCount}/28
+          {location.monthStatus === 'Archived' ? ' · Archived' : ''})
+        </option>
+      ))}
+    </select>
+  );
 };

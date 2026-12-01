@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 
 export const LogBookView: React.FC = () => {
-  const { addFileRecord, currentUser, setActiveTab, logEntries, createLogEntry, archiveLogEntry } = useApp();
+  const { addFileRecord, currentUser, setActiveTab, logEntries, createLogEntry, archiveLogEntry, storageLocations, showToast } = useApp();
 
   // Modals state
   const [isLogCountOpen, setIsLogCountOpen] = useState(false);
@@ -51,12 +51,14 @@ export const LogBookView: React.FC = () => {
   const [checker, setChecker] = useState('');
   const [plateNumber, setPlateNumber] = useState('');
   const [locationId, setLocationId] = useState('');
+  const [archiveWeek, setArchiveWeek] = useState<number | ''>('');
+  const [publishError, setPublishError] = useState('');
 
   // Storage Location Mapping: Zone -> Shelf -> Folder -> Code
   const [zone, setZone] = useState('');
   const [shelf, setShelf] = useState('');
   const [folder, setFolder] = useState('');
-  const [folderCapacity, setFolderCapacity] = useState(25);
+  const [folderCapacity, setFolderCapacity] = useState(28);
 
   // Retention Period / Disposal Date
   const [retentionDate, setRetentionDate] = useState('');
@@ -67,7 +69,9 @@ export const LogBookView: React.FC = () => {
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
 
   // Compact storage location label derived from the configured hierarchy.
-  const locationCode = zone && shelf ? `${zone.replace('Zone ', '')}${shelf.replace('Shelf ', '')}` : '';
+  const selectedLocation = storageLocations.find(loc => loc.id === locationId);
+  const selectedWeekCounts = selectedLocation?.weekCounts || { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const locationCode = zone && shelf && folder ? `${zone}-${shelf}-${folder}` : '';
   const filteredLogEntries = logEntries.filter(entry => {
     const query = entryFilter.trim().toLocaleLowerCase();
     if (!query) return true;
@@ -118,6 +122,25 @@ export const LogBookView: React.FC = () => {
   // Submit and Publish Form
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPublishError('');
+    if (!locationId) {
+      const msg = 'Select a configured BIN in Storage Location Mapping before publishing.';
+      setPublishError(msg);
+      showToast(msg);
+      return;
+    }
+    if (selectedLocation && !selectedLocation.available) {
+      const msg = 'Selected Month Year BIN is Archived (28 / 28 files) and sealed against new insertions.';
+      setPublishError(msg);
+      showToast(msg);
+      return;
+    }
+    if (archiveWeek && (selectedWeekCounts[archiveWeek] || 0) >= 7) {
+      const msg = `Week ${archiveWeek} is full (7 / 7 files). Maximum 7 files allowed per Week folder.`;
+      setPublishError(msg);
+      showToast(msg);
+      return;
+    }
 
     const recordData = {
       transactionType,
@@ -136,6 +159,7 @@ export const LogBookView: React.FC = () => {
       checker,
       plateNumber,
       locationId,
+      archiveWeek: archiveWeek || undefined,
       location: {
         zone,
         shelf,
@@ -149,8 +173,15 @@ export const LogBookView: React.FC = () => {
       lineItems
     };
 
-    const newRecord = await addFileRecord(recordData);
-    setPublishedRecord(newRecord);
+    try {
+      const newRecord = await addFileRecord(recordData);
+      setPublishedRecord(newRecord);
+      setArchiveWeek('');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not publish record to archive.';
+      setPublishError(msg);
+      showToast(msg);
+    }
   };
 
   return (
@@ -405,11 +436,47 @@ export const LogBookView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">Select BIN
-              <StorageLocationSelect value={locationId} availableOnly onChange={(id,location)=>{setLocationId(id);setZone(location?.zone||'');setShelf(location?.shelf||'');setFolder(location?.folder||'');}} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">Select BIN (Synced from Storage Locations)
+              <StorageLocationSelect value={locationId} availableOnly onChange={(id,location)=>{setLocationId(id);setZone(location?.zone||'');setShelf(location?.shelf||'');setFolder(location?.folder||'');setPublishError('');}} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+            </label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">Target Week Folder (Max 7 files / week)
+              <select
+                value={archiveWeek}
+                onChange={e => { setArchiveWeek(e.target.value ? Number(e.target.value) : ''); setPublishError(''); }}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+              >
+                <option value="">Auto-assign next open week slot</option>
+                {[1, 2, 3, 4].map(week => {
+                  const count = selectedWeekCounts[week] || 0;
+                  const isFull = count >= 7;
+                  return (
+                    <option key={week} value={week} disabled={isFull}>
+                      Week {week} ({count}/7 files{isFull ? ' · Full' : ''})
+                    </option>
+                  );
+                })}
+              </select>
             </label>
           </div>
+          {selectedLocation && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Month BIN Capacity: <strong className="text-slate-900">{selectedLocation.monthCount} / 28 files</strong>{' '}
+                <span className={`ml-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${selectedLocation.monthStatus === 'Archived' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                  {selectedLocation.monthStatus}
+                </span>
+              </span>
+              <span className="font-mono text-[11px] text-slate-500">
+                W1: {selectedWeekCounts[1]}/7 · W2: {selectedWeekCounts[2]}/7 · W3: {selectedWeekCounts[3]}/7 · W4: {selectedWeekCounts[4]}/7
+              </span>
+            </div>
+          )}
+          {publishError && (
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+              {publishError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Assigned custodian</label><input value={assignedCustodian} onChange={e=>setAssignedCustodian(e.target.value)} placeholder="Custodian name" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm" /></div>
           </div>
