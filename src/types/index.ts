@@ -5,6 +5,7 @@ export interface User {
   name: string;
   email: string;
   role: UserRole;
+  status?: 'active' | 'approved' | 'inactive' | 'pending';
   roleTitle: string;
   avatar?: string;
   department?: string;
@@ -74,6 +75,7 @@ export interface FileRecord {
   remarks: string;
   lineItems: LineItem[];
   status: RecordStatus;
+  archiveStatus?: string;
   borrowInfo?: {
     borrowerName: string;
     familyName: string;

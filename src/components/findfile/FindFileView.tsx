@@ -204,11 +204,7 @@ export const FindFileView: React.FC = () => {
           >
             <option value="ALL">All Transaction Types</option>
             <option value="Inbound">Inbound</option>
-            <option value="IFT">Receiving of IFT</option>
             <option value="Outbound">Outbound</option>
-            <option value="resupply">Dispatch of resupply</option>
-            <option value="Scrap">Scrap Management</option>
-            <option value="cycle">Daily Cycle Count</option>
           </select>
 
           <label className="flex items-center gap-1.5 text-slate-600">From <input type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1.5" /></label>
@@ -330,6 +326,7 @@ export const FindFileView: React.FC = () => {
 
                       {/* Status ("Available" dark text, "Borrowed" red text, "Pending" in amber) */}
                       <td className="px-4 py-3 text-center">
+                        {file.archiveStatus === 'Archived' && <span className="mr-2 rounded-full bg-blue-100 px-2 py-0.5 font-bold text-[10px] uppercase text-blue-800">Archived Form</span>}
                         {file.status === 'Available' && (
                           <span className="font-heading font-black text-xs uppercase tracking-wider text-[#222222]">
                             Available

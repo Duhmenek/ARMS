@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { LogEntry, LogEntryBatchRow, LogEntryBreakdown, LogEntryCompletionInput } from '../../types';
 import { Printer, X, Pencil, Save, Ban } from 'lucide-react';
+import { MasterOptionInput } from '../common/MasterOptionInput';
 
 interface LogEntryPrintModalProps {
   entry: LogEntry | null;
@@ -135,7 +136,8 @@ const CalculationField: React.FC<{
 }> = ({ label, field, value, editable, onChange }) => (
   <div className="box-border min-w-0 w-full">
     <label htmlFor={`breakdown-${field}`} className="block min-h-[22px] text-center text-[6px] font-extrabold uppercase leading-tight">{label}</label>
-    {editable ? <input id={`breakdown-${field}`} type="number" min="0" step="any" value={value} onChange={event => onChange(event.target.value)} className="log-entry-calculation-box box-border min-h-[38px] min-w-0 w-full border border-slate-800 bg-white px-1 text-center text-[9px]" />
+    {editable && field === 'palletsUsed' ? <MasterOptionInput category="pallet_count" label={label} value={value} onChange={onChange} placeholder="Pallets" className="log-entry-calculation-box box-border min-h-[38px] min-w-0 w-full border border-slate-800 bg-white px-1 text-center text-[9px]" />
+      : editable ? <input id={`breakdown-${field}`} type="number" min="0" step="any" value={value} readOnly={field === 'totalQuantity'} onChange={event => onChange(event.target.value)} className="log-entry-calculation-box box-border min-h-[38px] min-w-0 w-full border border-slate-800 bg-white px-1 text-center text-[9px]" />
       : <div className="log-entry-calculation-box min-h-[38px] border border-slate-800 px-1 text-center text-[9px] font-bold leading-[38px]">{value}</div>}
   </div>
 );
@@ -168,7 +170,7 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
     <div className={`${fieldCell} ${className}`}>
       <p className={rowLabel}>{label}</p>
       {editable ? <input aria-label={label} type={label === 'Dwell time' ? 'text' : 'time'} value={label === 'Dwell time' ? duration(dwellMinutes) : value} readOnly={label === 'Dwell time'} onChange={event => onChange?.(event.target.value)} className="box-border mt-1 min-h-4 min-w-0 w-full bg-transparent text-[10px] font-bold text-slate-900 outline-none" />
-        : <p className="mt-1 min-h-4 text-[10px] font-bold text-slate-900">{display(label === 'Dwell time' ? duration(currentEntry.dwellMinutes) : value)}</p>}
+        : <p className="mt-1 min-h-4 text-[10px] font-bold text-slate-900">{label === 'Dwell time' ? duration(currentEntry.dwellMinutes) : value}</p>}
     </div>
   );
 
@@ -301,6 +303,7 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
               {sublabel && <span className="text-[5px] font-semibold uppercase leading-tight">{sublabel}</span>}
             </div>)}
           </section>
+          <footer className="border-t border-slate-800 px-2 py-1 text-right text-[7px] font-bold">1 of 1</footer>
         </article>
       </div>
     </div>

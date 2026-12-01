@@ -25,7 +25,7 @@ app.use(express.json({ limit: '1mb' }));
 
 const uuid = () => crypto.randomUUID();
 const hashToken = value => crypto.createHash('sha256').update(value).digest('hex');
-const userView = user => ({ id:user.id, name:user.full_name, email:user.email, role:user.role, roleTitle:user.role_title, department:user.department });
+const userView = user => ({ id:user.id, name:user.full_name, email:user.email, role:user.role, roleTitle:user.role_title, department:user.department, status:user.status || 'active' });
 const blankBatchRow = () => ({batchCode:'',mfgDate:'',sap:'',plCoi:'',sledExp:''});
 const blankBreakdown = () => ({bagsPerPallet:'',palletsUsed:'',weightPerBag:'',totalQuantity:''});
 const parseJson = (value, fallback) => { try { return JSON.parse(value); } catch { return fallback; } };
@@ -59,6 +59,7 @@ const recordView = row => ({
   archivedLogEntry: (()=>{const archived=db.prepare(`SELECT e.*,u.full_name AS created_by_name FROM log_entries e JOIN users u ON u.id=e.created_by WHERE e.unique_code=? AND e.status='Archived'`).get(row.arms_ref);return archived?mapLogEntry(archived):undefined;})(),
   borrowInfo: (()=>{const request=db.prepare("SELECT * FROM borrow_requests WHERE record_id=? AND status IN ('Approved','Returned') ORDER BY created_at DESC LIMIT 1").get(row.id);return request?{borrowerName:`${request.given_name} ${request.family_name}`,familyName:request.family_name,givenName:request.given_name,designation:request.designation,purpose:request.purpose,requestDate:request.request_date,approvedDate:request.approved_date||undefined,transactionSeries:request.transaction_series,approvedBy:request.approved_by||undefined}:undefined;})(),
   status: row.status, custodian: row.custodian, assignedCustodian: row.assigned_custodian,
+  archiveStatus: row.archive_status || '',
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const recordSelect = `SELECT r.*,l.zone,l.shelf,l.folder FROM records r LEFT JOIN storage_locations l ON l.id=r.location_id`;
@@ -77,7 +78,7 @@ const sessionUser = (req, res, next) => {
   req.user = userView(row); req.sessionId = row.session_id;
   next();
 };
-const managementOnly = (req, res, next) => req.user.role === 'management' ? next() : res.status(403).json({ error:'Management role required' });
+const managementOnly = (req, res, next) => ['management','admin'].includes(req.user.role) ? next() : res.status(403).json({ error:'Management role required' });
 const mutatingRequest = (req, res, next) => {
   const origin = req.get('origin');
   if (origin) {
@@ -94,7 +95,7 @@ const mutatingRequest = (req, res, next) => {
   next();
 };
 app.use('/api', (req,res,next) => ['GET','HEAD','OPTIONS'].includes(req.method) ? next() : mutatingRequest(req,res,next));
-app.use('/api', (req,res,next) => req.path === '/login' || req.path === '/session' || req.path === '/health' ? next() : sessionUser(req,res,next));
+app.use('/api', (req,res,next) => ['/login','/auth/login','/session','/health'].includes(req.path) ? next() : sessionUser(req,res,next));
 
 function addActivity(user, type, title, description, armsRef = null, badge = null) {
   db.prepare('INSERT INTO activity_logs(id,type,title,description,arms_ref,user_name,user_email,user_id,status_badge) VALUES(?,?,?,?,?,?,?,?,?)')
@@ -129,19 +130,19 @@ function generateArmsRef(transactionType) {
   return `${start}${String(next).padStart(3,'0')}`;
 }
 function saveRecord(input, user, id = uuid()) {
-  if (!input.transactionType) throw new Error('Transaction type is required');
+  if (!['Inbound','Outbound'].includes(input.transactionType)) throw new Error('Transaction must be Inbound or Outbound');
   input.armsRef ||= generateArmsRef(input.transactionType);
   const locationId = upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY);
   const folder = db.prepare('SELECT max_capacity FROM storage_locations WHERE id=?').get(locationId);
   const used = db.prepare('SELECT count(*) AS n FROM records WHERE location_id=? AND id<>?').get(locationId,id).n;
   if (used >= folder.max_capacity) throw new Error('Selected folder is at capacity');
-  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId,input.location?.code||'',input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name];
+  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.materialDescription || '',input.vendorSiteNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId,input.location?.code||'',input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name];
   const tx = db.transaction(() => {
     if (db.prepare('SELECT id FROM records WHERE id=?').get(id)) {
-      db.prepare(`UPDATE records SET arms_ref=?,transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,vendor_site_number=?,vam_number=?,freight_order=?,num_packages=?,operator=?,encoder=?,checker=?,plate_number=?,location_id=?,location_code=?,retention_date=?,retention_status=?,remarks=?,status=?,assigned_custodian=?,custodian=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...fields,id);
+      db.prepare(`UPDATE records SET arms_ref=?,transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vendor_site_number=?,vendor_site_no=?,vam_number=?,freight_order=?,num_packages=?,operator=?,encoder=?,checker=?,plate_number=?,location_id=?,location_code=?,retention_date=?,retention_status=?,remarks=?,status=?,assigned_custodian=?,custodian=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...fields,id);
       db.prepare('DELETE FROM record_batches WHERE record_id=?').run(id);
     } else {
-      db.prepare(`INSERT INTO records(arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,vendor_site_number,vam_number,freight_order,num_packages,operator,encoder,checker,plate_number,location_id,location_code,retention_date,retention_status,remarks,status,assigned_custodian,custodian,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...fields,id);
+      db.prepare(`INSERT INTO records(arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vendor_site_number,vendor_site_no,vam_number,freight_order,num_packages,operator,encoder,checker,plate_number,location_id,location_code,retention_date,retention_status,remarks,status,assigned_custodian,custodian,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...fields,id);
     }
     for (const batch of input.lineItems || []) db.prepare('INSERT INTO record_batches(id,record_id,batch_code,prod_date,exp_date,quantity) VALUES(?,?,?,?,?,?)').run(uuid(),id,batch.batchCode||'',batch.prodDate||'',batch.expDate||'',batch.quantity||'');
   });
@@ -156,13 +157,14 @@ app.get('/api/session', (req,res,next) => sessionUser(req,res,() => {
   db.prepare('UPDATE sessions SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?').run(req.sessionId);
   res.json({ user:req.user });
 }));
-app.post('/api/login', (req,res) => {
+app.post(['/api/login','/api/auth/login'], (req,res) => {
+  try {
   const username = String(req.body?.username || req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   const source=req.ip||req.socket.remoteAddress||'unknown';
   const prior=loginAttempts.get(source)||{count:0,until:0};
   if(prior.until>Date.now()&&prior.count>=10)return res.status(429).json({error:'Too many sign-in attempts. Try again later.'});
-  const user = db.prepare('SELECT * FROM users WHERE username=? OR email=?').get(username,username);
+  const user = db.prepare("SELECT * FROM users WHERE (username=? OR email=?) AND COALESCE(status,'active') IN ('active','approved')").get(username,username);
   if (!user || !bcrypt.compareSync(password,user.password_hash)) {
     const count=prior.until>Date.now()?prior.count+1:1;loginAttempts.set(source,{count,until:Date.now()+15*60*1000});
     return res.status(401).json({ error:'Invalid username or password' });
@@ -171,15 +173,44 @@ app.post('/api/login', (req,res) => {
   const token = crypto.randomBytes(32).toString('base64url');
   const expires = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
   db.prepare('INSERT INTO sessions(id,user_id,token_hash,expires_at,last_seen_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)').run(uuid(),user.id,hashToken(token),expires);
-  res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS*86400}${req.secure?'; Secure':''}`);
+  res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS*86400}${req.secure?'; Secure':''}`);
   addActivity(userView(user),'login','User signed in',`${user.full_name} signed in to the local archive portal`);
   res.json({ user:userView(user) });
+  } catch (error) {
+    console.error('Login failed:', error?.stack || error);
+    res.status(500).json({ error:'Login failed due to a server error. Please try again.' });
+  }
+});
+
+const masterCategories = new Set(['material_number','material_description','vam_number','vendor_site_number','plate_number','pallet_count']);
+app.get('/api/master-options', (req,res) => {
+  const category=String(req.query.category||'');
+  if(!masterCategories.has(category)) return res.status(400).json({error:'Invalid master option category'});
+  if(category==='pallet_count') {
+    const saved=db.prepare('SELECT value,paired_value AS pairedValue FROM dropdown_options WHERE category=?').all(category);
+    const values=new Map(Array.from({length:30},(_,index)=>[String(index+1),{value:String(index+1),pairedValue:''}]));
+    saved.forEach(option=>values.set(option.value,option));
+    return res.json([...values.values()].sort((a,b)=>Number(a.value)-Number(b.value)));
+  }
+  res.json(db.prepare('SELECT value,paired_value AS pairedValue FROM dropdown_options WHERE category=? ORDER BY value COLLATE NOCASE').all(category));
+});
+app.post('/api/master-options', (req,res) => {
+  const category=String(req.body?.category||'');
+  const value=String(req.body?.value||'').trim().slice(0,160);
+  const pairedValue=String(req.body?.pairedValue||'').trim().slice(0,240);
+  if(!masterCategories.has(category)||!value) return res.status(400).json({error:'A valid category and option value are required'});
+  const save=(key,option,pair='')=>db.prepare(`INSERT INTO dropdown_options(id,category,value,paired_value) VALUES(?,?,?,?)
+    ON CONFLICT(category,value) DO UPDATE SET paired_value=excluded.paired_value`).run(uuid(),key,option,pair);
+  save(category,value,pairedValue);
+  if(category==='material_number'&&pairedValue) save('material_description',pairedValue,value);
+  if(category==='material_description'&&pairedValue) save('material_number',pairedValue,value);
+  res.status(201).json(db.prepare('SELECT value,paired_value AS pairedValue FROM dropdown_options WHERE category=? ORDER BY value COLLATE NOCASE').all(category));
 });
 app.post('/api/logout', (req,res) => {
   if(req.user)addActivity(req.user,'logout','User signed out',`${req.user.name} signed out of the local archive portal`);
   const token = req.headers.cookie?.split(';').map(v => v.trim()).find(v => v.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
   if (token) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hashToken(decodeURIComponent(token)));
-  res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+  res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
   res.json({ ok:true });
 });
 app.get('/api/private/data', (req,res) => {
@@ -245,6 +276,7 @@ app.post('/api/private/log-counts', (req,res) => {
 app.post('/api/private/log-entries', (req,res) => {
   const input=req.body||{};
   const transactionType=String(input.transactionType||'').trim();
+  if(!['Inbound','Outbound'].includes(transactionType)) return res.status(400).json({error:'Transaction must be Inbound or Outbound'});
   const required=[
     ['Select Transaction',transactionType],
     ['MATERIAL No.',input.materialNumber],
@@ -350,14 +382,14 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
     const recordId=existingRecord?.id||uuid();
     const recordFields=[prior.transaction_type,prior.material_document||prior.dr_inv_number,prior.po,prior.gr_date,prior.material_number,prior.material_description,prior.vam_number,Math.round(totalPallets),prior.operator,req.user.name,prior.plate_number,remarks,req.user.name,req.user.name];
     if(existingRecord){
-      db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=?,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',assigned_custodian=?,custodian=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+      db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=?,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',archive_status='Archived',assigned_custodian=?,custodian=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
         .run(...recordFields,recordId);
       db.prepare('DELETE FROM record_batches WHERE record_id=?').run(recordId);
     } else {
       db.prepare(`INSERT INTO records
-        (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,assigned_custodian,custodian,location_code)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Available',?,?, '')`)
-        .run(recordId,prior.unique_code,...recordFields.slice(0,14));
+        (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,archive_status,assigned_custodian,custodian,location_code)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Available','Archived',?,?, '')`)
+        .run(recordId,prior.unique_code,...recordFields.slice(0,12),...recordFields.slice(12));
     }
 
     for(const side of ['left','right']){

@@ -5,6 +5,7 @@ import { PublishConfirmationModal } from './PublishConfirmationModal';
 import { LogCountModal } from './LogCountModal';
 import { LogEntryModal } from './LogEntryModal';
 import { LogEntryPrintModal } from './LogEntryPrintModal';
+import { MasterOptionInput } from '../common/MasterOptionInput';
 import {
   Plus,
   Trash2,
@@ -33,11 +34,12 @@ export const LogBookView: React.FC = () => {
   const [publishedRecord, setPublishedRecord] = useState<FileRecord | null>(null);
 
   // Form State
-  const [transactionType, setTransactionType] = useState<TransactionType>('Other');
+  const [transactionType, setTransactionType] = useState<TransactionType>('Inbound');
   const [materialDoc, setMaterialDoc] = useState('');
   const [deliveryPo, setDeliveryPo] = useState('');
   const [grDate, setGrDate] = useState('');
   const [materialNumber, setMaterialNumber] = useState('');
+  const [materialDescription, setMaterialDescription] = useState('');
   const [vendorSiteNumber, setVendorSiteNumber] = useState('');
   const [vamNumber, setVamNumber] = useState('');
   const [freightOrder, setFreightOrder] = useState('');
@@ -119,6 +121,7 @@ export const LogBookView: React.FC = () => {
       deliveryPo,
       grDate,
       materialNumber,
+      materialDescription,
       vendorSiteNumber,
       vamNumber,
       freightOrder,
@@ -219,16 +222,8 @@ export const LogBookView: React.FC = () => {
                 onChange={e => setTransactionType(e.target.value as TransactionType)}
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm font-medium text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
               >
-                <option value="Receiving of IFT deliveries">Receiving of IFT deliveries</option>
-                <option value="Inbound">Inbound (General)</option>
-                <option value="Dispatch of local resupply">Dispatch of local resupply</option>
-                <option value="Outbound">Outbound (General)</option>
-                <option value="Receiving of local deliveries">Receiving of local deliveries</option>
-                <option value="Dispatch of scraps">Dispatch of scraps</option>
-                <option value="Scrap Management">Scrap Management</option>
-                <option value="Daily cycle count">Daily cycle count</option>
-                <option value="Inventory Count">Inventory Count</option>
-                <option value="Other">Other Operational Form</option>
+                <option value="Inbound">Inbound</option>
+                <option value="Outbound">Outbound</option>
               </select>
             </div>
 
@@ -277,39 +272,23 @@ export const LogBookView: React.FC = () => {
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
                 Material Number
               </label>
-              <input
-                type="text"
-                value={materialNumber}
-                onChange={e => setMaterialNumber(e.target.value)}
-                placeholder="Material number"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
+              <MasterOptionInput category="material_number" label="Material number" value={materialNumber} onChange={setMaterialNumber} pairedValue={materialDescription} onPair={setMaterialDescription} placeholder="Material number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
+
+            <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Material Description</label><MasterOptionInput category="material_description" label="Material description" value={materialDescription} onChange={setMaterialDescription} pairedValue={materialNumber} onPair={setMaterialNumber} placeholder="Material description" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" /></div>
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
                 Vendor Site Number
               </label>
-              <input
-                type="text"
-                value={vendorSiteNumber}
-                onChange={e => setVendorSiteNumber(e.target.value)}
-                placeholder="Vendor site number"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
+              <MasterOptionInput category="vendor_site_number" label="Vendor site number" value={vendorSiteNumber} onChange={setVendorSiteNumber} placeholder="Vendor site number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
                 VAM Number
               </label>
-              <input
-                type="text"
-                value={vamNumber}
-                onChange={e => setVamNumber(e.target.value)}
-                placeholder="VAM number"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
+              <MasterOptionInput category="vam_number" label="VAM number" value={vamNumber} onChange={setVamNumber} placeholder="VAM number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
           </div>
 
@@ -332,26 +311,14 @@ export const LogBookView: React.FC = () => {
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
                 No. of Pallets / Packages
               </label>
-              <input
-                type="number"
-                min="1"
-                value={numPackages}
-                onChange={e => setNumPackages(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
+              <MasterOptionInput category="pallet_count" label="Number of pallets" value={String(numPackages)} onChange={value => setNumPackages(value)} placeholder="Number of pallets" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
                 Plate Number
               </label>
-              <input
-                type="text"
-                value={plateNumber}
-                onChange={e => setPlateNumber(e.target.value)}
-                placeholder="Plate number"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
+              <MasterOptionInput category="plate_number" label="Plate number" value={plateNumber} onChange={setPlateNumber} placeholder="Plate number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
 
             <div>

@@ -8,7 +8,7 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3000',
+        target: process.env.ARMS_API_TARGET || `http://127.0.0.1:${process.env.PORT || 3000}`,
         configure: proxy => {
           proxy.on('proxyReq', (proxyReq, req) => {
             proxyReq.setHeader('X-Forwarded-Host', req.headers.host || '');

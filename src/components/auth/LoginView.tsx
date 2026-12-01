@@ -12,7 +12,7 @@ export const LoginView: React.FC = () => {
   const [setupRequired, setSetupRequired] = useState(false);
 
   React.useEffect(() => {
-    fetch('/api/health', { credentials: 'same-origin' })
+    fetch('/api/health', { credentials: 'include' })
       .then(response => response.ok ? response.json() : null)
       .then(data => { if (data) setSetupRequired(Boolean(data.setupRequired)); })
       .catch(() => setSetupRequired(false));
@@ -75,7 +75,7 @@ export const LoginView: React.FC = () => {
                 required
                 value={email}
                 onChange={e => setEmail(e.target.value)}
-                placeholder="management or custodian"
+                placeholder="admin.adsiait.com or local username"
                 autoComplete="email"
                 className="w-full px-4 py-3 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0A5C1D] focus:border-transparent transition-all"
               />

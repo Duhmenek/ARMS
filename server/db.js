@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
 
 try { process.loadEnvFile(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
@@ -25,7 +27,8 @@ db.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE,
   full_name TEXT NOT NULL, password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK(role IN ('management','custodian')),
+  role TEXT NOT NULL CHECK(role IN ('management','custodian','encoder','admin')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','approved','inactive','pending')),
   role_title TEXT NOT NULL, department TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -48,6 +51,7 @@ CREATE TABLE IF NOT EXISTS records (
   location_id TEXT REFERENCES storage_locations(id), location_code TEXT NOT NULL DEFAULT '',
   retention_date TEXT NOT NULL DEFAULT '', retention_status TEXT NOT NULL DEFAULT 'Active', remarks TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'Available' CHECK(status IN ('Available','Borrowed','Pending')),
+  archive_status TEXT NOT NULL DEFAULT '', vendor_site_no TEXT NOT NULL DEFAULT '',
   assigned_custodian TEXT NOT NULL DEFAULT '', custodian TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -98,10 +102,40 @@ CREATE TABLE IF NOT EXISTS activity_logs (
   arms_ref TEXT, user_name TEXT NOT NULL, user_email TEXT, user_id TEXT REFERENCES users(id),
   status_badge TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS dropdown_options (
+  id TEXT PRIMARY KEY, category TEXT NOT NULL, value TEXT NOT NULL COLLATE NOCASE,
+  paired_value TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(category,value)
+);
 `);
+
+// Migrate the original users role constraint while preserving existing IDs and
+// all foreign-key references from the rest of the schema.
+const usersSql = sqlite.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get()?.sql || '';
+if (!usersSql.includes("'admin'")) {
+  sqlite.exec(`PRAGMA foreign_keys=OFF;
+    BEGIN IMMEDIATE;
+    CREATE TABLE users_new (
+      id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL, password_hash TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('management','custodian','encoder','admin')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','approved','inactive','pending')),
+      role_title TEXT NOT NULL, department TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT INTO users_new(id,username,email,full_name,password_hash,role,status,role_title,department,created_at)
+      SELECT id,username,email,full_name,password_hash,role,'active',role_title,department,created_at FROM users;
+    DROP TABLE users;
+    ALTER TABLE users_new RENAME TO users;
+    COMMIT;
+    PRAGMA foreign_keys=ON;`);
+} else {
+  ensureColumns('users', { status: "TEXT NOT NULL DEFAULT 'active'" });
+}
 
 // Add missing log-entry fields to existing installations without changing saved entries or codes.
 const logEntryColumnMigrations = {
+  vendor_site_number: "TEXT NOT NULL DEFAULT ''",
   material_description: "TEXT NOT NULL DEFAULT ''",
   dr_inv_number: "TEXT NOT NULL DEFAULT ''",
   pro_number: "TEXT NOT NULL DEFAULT ''",
@@ -139,6 +173,36 @@ ensureColumns('record_batches', {
   sap: "TEXT NOT NULL DEFAULT ''",
   pl_coi: "TEXT NOT NULL DEFAULT ''",
 });
+
+// Keep authentication inserts compatible with older databases that predate
+// these timestamp columns or were created with a partial schema.
+ensureColumns('sessions', {
+  last_seen_at: "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'",
+});
+ensureColumns('activity_logs', {
+  arms_ref: 'TEXT',
+  user_email: 'TEXT',
+  user_id: 'TEXT',
+  status_badge: 'TEXT',
+  created_at: "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'",
+});
+ensureColumns('records', { vendor_site_number: "TEXT NOT NULL DEFAULT ''", vendor_site_no: "TEXT NOT NULL DEFAULT ''", archive_status: "TEXT NOT NULL DEFAULT ''" });
+
+// Ensure the documented local administrator can authenticate. Preserve a
+// working password hash and only replace missing/invalid credentials.
+const admin = sqlite.prepare("SELECT * FROM users WHERE username='admin.adsiait.com'").get();
+if (!admin || !bcrypt.compareSync('adsiait@2026', admin.password_hash) || admin.role !== 'admin' || !['active','approved'].includes(admin.status)) {
+  const passwordHash = bcrypt.hashSync('adsiait@2026', 12);
+  if (admin) {
+    sqlite.prepare(`UPDATE users SET email=?,full_name=?,password_hash=?,role='admin',status='active',role_title=?,department=? WHERE id=?`)
+      .run('admin.adsiait.com@local', 'ADSIAIT Administrator', passwordHash, 'Administrator', 'Archive Management', admin.id);
+  } else {
+    sqlite.prepare(`INSERT INTO users(id,username,email,full_name,password_hash,role,status,role_title,department)
+      VALUES(?,?,?,?,?,'admin','active',?,?)`)
+      .run(crypto.randomUUID(), 'admin.adsiait.com', 'admin.adsiait.com@local', 'ADSIAIT Administrator', passwordHash,
+        'Administrator', 'Archive Management');
+  }
+}
 
 const networkPath = /^\\\\|^\/\//.test(configuredPath);
 if (networkPath) console.warn('DATABASE_PATH points to a network share. Verify SQLite locking support; host-local storage is recommended.');

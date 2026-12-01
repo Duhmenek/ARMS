@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, ClipboardPenLine } from 'lucide-react';
 import { LogEntry, LogEntryCreateInput, TransactionType } from '../../types';
+import { MasterOptionInput } from '../common/MasterOptionInput';
 
 interface LogEntryModalProps {
   isOpen: boolean;
@@ -9,22 +10,9 @@ interface LogEntryModalProps {
   onSaved: (entry: LogEntry) => void;
 }
 
-const transactions: { value: TransactionType; label: string }[] = [
-  { value: 'Receiving of IFT deliveries', label: 'Receiving of IFT deliveries' },
-  { value: 'Inbound', label: 'Inbound (General)' },
-  { value: 'Dispatch of local resupply', label: 'Dispatch of local resupply' },
-  { value: 'Outbound', label: 'Outbound (General)' },
-  { value: 'Receiving of local deliveries', label: 'Receiving of local deliveries' },
-  { value: 'Dispatch of scraps', label: 'Dispatch of scraps' },
-  { value: 'Scrap Management', label: 'Scrap Management' },
-  { value: 'Daily cycle count', label: 'Daily cycle count' },
-  { value: 'Inventory Count', label: 'Inventory Count' },
-  { value: 'Other', label: 'Other Operational Form' },
-];
-
 const today = () => new Date().toISOString().slice(0, 10);
 const emptyEntry = (): LogEntryCreateInput => ({
-  transactionType: 'Receiving of local deliveries',
+  transactionType: 'Inbound',
   materialNumber: '', materialDescription: '', date: today(), drInvNumber: '',
   vamNumber: '', operator: '', po: '', proNumber: '', plateNumber: '',
 });
@@ -75,21 +63,21 @@ export const LogEntryModal: React.FC<LogEntryModalProps> = ({ isOpen, onClose, o
         <form onSubmit={handleSubmit} className="space-y-5">
           <label className={labelClass}>Select Transaction
             <select required value={form.transactionType} onChange={event => setField('transactionType', event.target.value as TransactionType)} className={`${fieldClass} mt-1.5 font-medium normal-case tracking-normal`}>
-              {transactions.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+              <option value="Inbound">Inbound</option><option value="Outbound">Outbound</option>
             </select>
           </label>
 
           <section className="rounded-lg border border-slate-300 p-4 sm:p-5">
             <h4 className="mb-4 border-b border-slate-200 pb-2 text-xs font-extrabold uppercase tracking-[0.16em] text-slate-800">Header / Identification</h4>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className={`${labelClass} sm:col-span-2`}>MATERIAL No.<input required value={form.materialNumber} onChange={event => setField('materialNumber', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
-              <label className={`${labelClass} sm:col-span-2`}>MATERIAL DESCRIPTION<input required value={form.materialDescription} onChange={event => setField('materialDescription', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
+              <label className={`${labelClass} sm:col-span-2`}>MATERIAL No.<MasterOptionInput category="material_number" label="Material number" value={form.materialNumber} onChange={value=>setField('materialNumber',value)} pairedValue={form.materialDescription} onPair={value=>setField('materialDescription',value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
+              <label className={`${labelClass} sm:col-span-2`}>MATERIAL DESCRIPTION<MasterOptionInput category="material_description" label="Material description" value={form.materialDescription} onChange={value=>setField('materialDescription',value)} pairedValue={form.materialNumber} onPair={value=>setField('materialNumber',value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
               <label className={labelClass}>DATE<input required type="date" value={form.date} onChange={event => setField('date', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
               <label className={labelClass}>PO / OBD No.<input required value={form.po} onChange={event => setField('po', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
               <label className={labelClass}>DR/INV No.<input required value={form.drInvNumber} onChange={event => setField('drInvNumber', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
               <label className={labelClass}>PRO No. (PRD No.)<input required value={form.proNumber} onChange={event => setField('proNumber', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
-              <label className={labelClass}>VAM No.<input required value={form.vamNumber} onChange={event => setField('vamNumber', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
-              <label className={labelClass}>PL/CV No.<input required value={form.plateNumber} onChange={event => setField('plateNumber', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
+              <label className={labelClass}>VAM No.<MasterOptionInput category="vam_number" label="VAM number" value={form.vamNumber} onChange={value=>setField('vamNumber',value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
+              <label className={labelClass}>PL/CV No.<MasterOptionInput category="plate_number" label="Plate number" value={form.plateNumber} onChange={value=>setField('plateNumber',value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
               <label className={`${labelClass} sm:col-span-2`}>Operator<input required value={form.operator} onChange={event => setField('operator', event.target.value)} className={`${fieldClass} mt-1.5 font-normal normal-case tracking-normal`} /></label>
             </div>
           </section>
