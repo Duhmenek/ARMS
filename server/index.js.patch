@@ -1,0 +1,33 @@
+*** Begin Patch
+*** Update File: server/index.js
+@@ app.post('/api/private/log-entries', (req,res) => {
+  const input=req.body||{};
+  const transactionType=String(input.transactionType||'').trim();
+  if(!['Inbound','Outbound'].includes(transactionType)) return res.status(400).json({error:'Transaction must be Inbound or Outbound'});
+  const required=[
+    ['Select Transaction',transactionType],
+    ['MATERIAL No.',input.materialNumber],
+    ['MATERIAL DESCRIPTION',input.materialDescription],
+    ['DATE',input.date],
+    ['DR/INV No.',input.drInvNumber],
+    ['VAM No.',input.vamNumber],
+-   ['Operator',input.operator],
+    ['PO / OBD No.',input.po],
+    ['PRO No. (PRD No.)',input.proNumber],
+    ['PL/CV No.',input.plateNumber],
+  ];
+  const missing=required.filter(([,value])=>!String(value??'').trim()).map(([label])=>label);
+  if(missing.length) return res.status(400).json({error:Complete all required fields: });
+  const fields={
+    materialNumber:String(input.materialNumber||'').trim(),
+    materialDescription:String(input.materialDescription||'').trim(),
+    date:String(input.date||'').trim(),
+    po:String(input.po||'').trim(),
+    drInvNumber:String(input.drInvNumber||'').trim(),
+    proNumber:String(input.proNumber||'').trim(),
+-   operator:String(input.operator||'').trim(),
++   operator: transactionType === 'Inbound' ? '' : String(input.operator||'').trim(),
+    vamNumber:String(input.vamNumber||'').trim(),
+    plateNumber:String(input.plateNumber||'').trim(),
+  };
+*** End Patch

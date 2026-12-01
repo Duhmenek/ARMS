@@ -200,6 +200,20 @@ if (!usersSql.includes("'admin'")) {
 
 // Add missing log-entry fields to existing installations without changing saved entries or codes.
 const logEntryColumnMigrations = {
+  outbound_to: "TEXT NOT NULL DEFAULT \"\"",
+  trucker: "TEXT NOT NULL DEFAULT \"\"",
+  driver: "TEXT NOT NULL DEFAULT \"\"",
+  helper: "TEXT NOT NULL DEFAULT \"\"",
+  si_number: "TEXT NOT NULL DEFAULT \"\"",
+  seal_number: "TEXT NOT NULL DEFAULT \"\"",
+  outbound_number: "TEXT NOT NULL DEFAULT \"\"",
+  type_of_movement: "TEXT NOT NULL DEFAULT \"OUTBOUND\"",
+  starting_time: "TEXT NOT NULL DEFAULT \"\"",
+  time_finished: "TEXT NOT NULL DEFAULT \"\"",
+  cargo_type: "TEXT NOT NULL DEFAULT \"\"",
+  checked_by: "TEXT NOT NULL DEFAULT \"\"",
+  verified_by: "TEXT NOT NULL DEFAULT \"\"",
+  received_by: "TEXT NOT NULL DEFAULT \"\"",
   storage_location_id: 'TEXT REFERENCES storage_locations(id)',
   vendor_site_number: "TEXT NOT NULL DEFAULT ''",
   material_description: "TEXT NOT NULL DEFAULT ''",

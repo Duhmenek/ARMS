@@ -483,11 +483,12 @@ app.post('/api/private/log-entries', (req,res) => {
     ['DATE',input.date],
     ['DR/INV No.',input.drInvNumber],
     ['VAM No.',input.vamNumber],
-    ['Operator',input.operator],
+    
     ['PO / OBD No.',input.po],
     ['PRO No. (PRD No.)',input.proNumber],
     ['PL/CV No.',input.plateNumber],
   ];
+  if (transactionType === "Outbound") { required.push(["Operator", input.operator]); }
   const missing=required.filter(([,value])=>!String(value??'').trim()).map(([label])=>label);
   if(missing.length) return res.status(400).json({error:`Complete all required fields: ${missing.join(', ')}`});
   const fields={
@@ -497,7 +498,7 @@ app.post('/api/private/log-entries', (req,res) => {
     po:String(input.po||'').trim(),
     drInvNumber:String(input.drInvNumber||'').trim(),
     proNumber:String(input.proNumber||'').trim(),
-    operator:String(input.operator||'').trim(),
+    operator: transactionType === 'Inbound' ? '' : String(input.operator||'').trim(),
     vamNumber:String(input.vamNumber||'').trim(),
     plateNumber:String(input.plateNumber||'').trim(),
   };
@@ -662,3 +663,5 @@ app.use('/api', (_req,res)=>res.status(404).json({error:'API route not found'}))
 app.use(express.static(path.join(root,'dist'), { index:false, fallthrough:true, setHeaders(res){res.setHeader('Cache-Control','no-store');} }));
 app.get(/.*/, (req,res) => req.path.startsWith('/api/') ? res.status(404).end() : res.sendFile(path.join(root,'dist','index.html')));
 app.listen(PORT,'0.0.0.0',()=>console.log(`ARMS on-prem portal listening on http://0.0.0.0:${PORT}`));
+
+
