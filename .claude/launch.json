@@ -1,0 +1,1 @@
+{"version":"0.0.1","configurations":[{"name":"arms-server","runtimeExecutable":"node","runtimeArgs":["server/index.js"],"port":3000}]}

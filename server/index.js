@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db } from './db.js';
+import { db, logCodeParts, importMaterialsFromXlsx } from './db.js';
 
 const app = express();
 app.set('trust proxy', 'loopback');
@@ -255,20 +255,19 @@ function generateArmsRef(transactionType) {
   return `${start}${String(next).padStart(3,'0')}`;
 }
 function nextLogUniqueCode() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-  const utcDate = new Date(Date.UTC(year, now.getMonth(), now.getDate()));
-  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - (utcDate.getUTCDay() || 7));
-  const weekYearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
-  const week = Math.ceil((((utcDate.getTime() - weekYearStart.getTime()) / 86400000) + 1) / 7);
-  const prefix = `${String(year % 100).padStart(2,'0')}${String(month).padStart(2,'0')}${String(week).padStart(2,'0')}`;
-  db.prepare(`INSERT OR IGNORE INTO log_code_counters(code_year,code_month,code_week,counter)
-    SELECT ?,?,?,COALESCE(MAX(CAST(substr(unique_code,7,2) AS INTEGER)),0) FROM log_entries WHERE substr(unique_code,1,6)=?`)
-    .run(year,month,week,prefix);
-  const result = db.prepare(`INSERT INTO log_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,1)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99 RETURNING counter`)
-    .get(year, month, week);
+  const { year, month, week, prefix } = logCodeParts(new Date());
+  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_month,code_week,counter)
+    SELECT ?,?,?,COALESCE(MAX(series),0) FROM (
+      SELECT CAST(substr(unique_code,7,2) AS INTEGER) AS series FROM log_entries WHERE substr(unique_code,1,6)=? AND length(unique_code)=8
+      UNION ALL
+      SELECT CAST(substr(arms_ref,7,2) AS INTEGER) AS series FROM records WHERE substr(arms_ref,1,6)=? AND length(arms_ref)=8
+    )`;
+  db.prepare(seed).run(year, month, week, prefix, prefix);
+  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, month, week, prefix, prefix);
+  const advance = `INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,1)
+    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99 RETURNING counter`;
+  const result = db.prepare(advance).get(year, month, week);
+  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, month, week);
   if (!result || result.counter > 99) throw new Error('This week has reached the 99 log-entry code limit.');
   return `${prefix}${String(result.counter).padStart(2,'0')}`;
 }
@@ -354,28 +353,16 @@ app.post(['/api/login','/api/auth/login'], (req,res) => {
 });
 
 const masterCategories = new Set(['material_number','material_description','vam_number','vendor_site_number','plate_number','pallet_count']);
-app.get('/api/master-options', (req,res) => {
-  const category=String(req.query.category||'');
-  if(!masterCategories.has(category)) return res.status(400).json({error:'Invalid master option category'});
-  if(category==='pallet_count') {
-    const saved=db.prepare('SELECT value,paired_value AS pairedValue FROM dropdown_options WHERE category=?').all(category);
-    const values=new Map(Array.from({length:30},(_,index)=>[String(index+1),{value:String(index+1),pairedValue:''}]));
-    saved.forEach(option=>values.set(option.value,option));
-    return res.json([...values.values()].sort((a,b)=>Number(a.value)-Number(b.value)));
-  }
-  res.json(db.prepare('SELECT value,paired_value AS pairedValue FROM dropdown_options WHERE category=? ORDER BY value COLLATE NOCASE').all(category));
+app.get('/api/master-materials', (req, res) => {
+  res.json(db.prepare('SELECT material_number AS value, material_description AS pairedValue FROM material_master ORDER BY material_number').all());
 });
-app.post('/api/master-options', (req,res) => {
-  const category=String(req.body?.category||'');
-  const value=String(req.body?.value||'').trim().slice(0,160);
-  const pairedValue=String(req.body?.pairedValue||'').trim().slice(0,240);
-  if(!masterCategories.has(category)||!value) return res.status(400).json({error:'A valid category and option value are required'});
-  const save=(key,option,pair='')=>db.prepare(`INSERT INTO dropdown_options(id,category,value,paired_value) VALUES(?,?,?,?)
-    ON CONFLICT(category,value) DO UPDATE SET paired_value=excluded.paired_value`).run(uuid(),key,option,pair);
-  save(category,value,pairedValue);
-  if(category==='material_number'&&pairedValue) save('material_description',pairedValue,value);
-  if(category==='material_description'&&pairedValue) save('material_number',pairedValue,value);
-  res.status(201).json(db.prepare('SELECT value,paired_value AS pairedValue FROM dropdown_options WHERE category=? ORDER BY value COLLATE NOCASE').all(category));
+app.post('/api/master-materials/import-xlsx', managementOnly, (req, res) => {
+  try {
+    const count = importMaterialsFromXlsx();
+    res.json({ message: `Successfully seeded ${count} SKUs` });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 app.post('/api/logout', (req,res) => {
   if(req.user)addActivity(req.user,'logout','User signed out',`${req.user.name} signed out of the local archive portal`);

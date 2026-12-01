@@ -3,7 +3,6 @@ import { useApp } from '../../context/AppContext';
 import { TransactionType, LineItem, FileRecord, LogEntry } from '../../types';
 import { PublishConfirmationModal } from './PublishConfirmationModal';
 import { LogCountModal } from './LogCountModal';
-import { LogEntryModal } from './LogEntryModal';
 import { LogEntryPrintModal } from './LogEntryPrintModal';
 import { MasterOptionInput } from '../common/MasterOptionInput';
 import { StorageLocationSelect } from '../common/StorageLocationSelect';
@@ -17,6 +16,7 @@ import {
   ClipboardList,
   Info,
   Printer,
+  Save,
   Search,
   X
 } from 'lucide-react';
@@ -38,6 +38,7 @@ export const LogBookView: React.FC = () => {
   const [transactionType, setTransactionType] = useState<TransactionType>('Inbound');
   const [materialDoc, setMaterialDoc] = useState('');
   const [deliveryPo, setDeliveryPo] = useState('');
+  const [proNumber, setProNumber] = useState('');
   const [grDate, setGrDate] = useState('');
   const [materialNumber, setMaterialNumber] = useState('');
   const [materialDescription, setMaterialDescription] = useState('');
@@ -53,6 +54,8 @@ export const LogBookView: React.FC = () => {
   const [locationId, setLocationId] = useState('');
   const [archiveWeek, setArchiveWeek] = useState<number | ''>('');
   const [publishError, setPublishError] = useState('');
+  const [entryError, setEntryError] = useState('');
+  const [savingEntry, setSavingEntry] = useState(false);
 
   // Storage Location Mapping: Zone -> Shelf -> Folder -> Code
   const [zone, setZone] = useState('');
@@ -117,6 +120,55 @@ export const LogBookView: React.FC = () => {
     setLineItems(prev =>
       prev.map(item => (item.id === id ? { ...item, [field]: val } : item))
     );
+  };
+
+  const handleSaveEntry = async () => {
+    setEntryError('');
+    const payload = {
+      transactionType,
+      materialNumber: materialNumber.trim(),
+      materialDescription: materialDescription.trim(),
+      date: grDate.trim(),
+      po: deliveryPo.trim(),
+      drInvNumber: materialDoc.trim(),
+      proNumber: proNumber.trim(),
+      vamNumber: vamNumber.trim(),
+      plateNumber: plateNumber.trim(),
+      operator: operator.trim(),
+      locationId,
+    };
+    const missing = [
+      ['MATERIAL No.', payload.materialNumber],
+      ['MATERIAL DESCRIPTION', payload.materialDescription],
+      ['DATE', payload.date],
+      ['DR/INV No.', payload.drInvNumber],
+      ['VAM No.', payload.vamNumber],
+      ['Operator', payload.operator],
+      ['PO / OBD No.', payload.po],
+      ['PRO No. (PRD No.)', payload.proNumber],
+      ['PL/CV No.', payload.plateNumber],
+    ].filter(([, value]) => !value).map(([label]) => label as string);
+    if (missing.length) {
+      const msg = `Complete all required fields: ${missing.join(', ')}`;
+      setEntryError(msg);
+      showToast(msg);
+      return;
+    }
+    setSavingEntry(true);
+    try {
+      const saved = await createLogEntry(payload);
+      setSavedEntryPendingPrint(saved);
+      setPrePrintEntry(saved);
+      setEntrySearch('');
+      setEntryFilter('');
+      setEntryPage(1);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not save the log entry.';
+      setEntryError(msg);
+      showToast(msg);
+    } finally {
+      setSavingEntry(false);
+    }
   };
 
   // Submit and Publish Form
@@ -256,7 +308,7 @@ export const LogBookView: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Material Document
+                Material Document (DR/INV No.) <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
@@ -269,7 +321,7 @@ export const LogBookView: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Outbound Delivery / Purchase Order
+                Outbound Delivery / Purchase Order <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
@@ -285,7 +337,7 @@ export const LogBookView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                GR Date
+                GR Date <span className="text-rose-500">*</span>
               </label>
               <input
                 type="date"
@@ -297,12 +349,12 @@ export const LogBookView: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Material Number
+                Material Number <span className="text-rose-500">*</span>
               </label>
               <MasterOptionInput category="material_number" label="Material number" value={materialNumber} onChange={setMaterialNumber} pairedValue={materialDescription} onPair={setMaterialDescription} placeholder="Material number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
 
-            <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Material Description</label><MasterOptionInput category="material_description" label="Material description" value={materialDescription} onChange={setMaterialDescription} pairedValue={materialNumber} onPair={setMaterialNumber} placeholder="Material description" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" /></div>
+            <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Material Description <span className="text-rose-500">*</span></label><MasterOptionInput category="material_description" label="Material description" value={materialDescription} onChange={setMaterialDescription} pairedValue={materialNumber} onPair={setMaterialNumber} placeholder="Material description" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" /></div>
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
@@ -313,7 +365,7 @@ export const LogBookView: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                VAM Number
+                VAM Number <span className="text-rose-500">*</span>
               </label>
               <MasterOptionInput category="vam_number" label="VAM number" value={vamNumber} onChange={setVamNumber} placeholder="VAM number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
@@ -321,6 +373,19 @@ export const LogBookView: React.FC = () => {
 
           {/* Grid row 3 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                PRO No. (PRD No.) <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={proNumber}
+                onChange={e => setProNumber(e.target.value)}
+                placeholder="PRO / PRD number"
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
                 Freight Order
@@ -343,7 +408,7 @@ export const LogBookView: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Plate Number
+                Plate Number (PL/CV No.) <span className="text-rose-500">*</span>
               </label>
               <MasterOptionInput category="plate_number" label="Plate number" value={plateNumber} onChange={setPlateNumber} placeholder="Plate number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
             </div>
@@ -371,7 +436,7 @@ export const LogBookView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 pt-2">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Operator / MHE Driver
+                Operator / MHE Driver <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
@@ -408,13 +473,26 @@ export const LogBookView: React.FC = () => {
               />
             </div>
           </div>
+
+          {entryError && (
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+              {entryError}
+            </div>
+          )}
+          <div className="flex items-center justify-end border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={handleSaveEntry}
+              disabled={savingEntry}
+              className="px-8 py-3 rounded-xl bg-[#0A5C1D] hover:bg-[#084917] text-white font-heading text-base font-bold uppercase tracking-wider flex items-center space-x-2 transition-all shadow-md active:scale-95 disabled:cursor-wait disabled:opacity-60"
+            >
+              <Save className="w-4 h-4" />
+              <span>{savingEntry ? 'Saving…' : 'Save Entry'}</span>
+            </button>
+          </div>
         </div>
 
         </div>
-        <LogEntryModal
-          onSave={createLogEntry}
-          onSaved={entry => { setSavedEntryPendingPrint(entry); setEntryPage(1); }}
-        />
         <form onSubmit={handleSubmitForm} className="space-y-6">
 
         {/* 2. Storage Location Mapping: Zone -> Shelf -> Folder */}
