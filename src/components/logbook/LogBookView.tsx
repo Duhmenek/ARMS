@@ -137,7 +137,17 @@ export const LogBookView: React.FC = () => {
       operator: operator.trim(),
       locationId,
     };
-    const missing = [
+    const missing = transactionType === 'Inbound' ? [
+      ['MATERIAL No.', payload.materialNumber],
+      ['MATERIAL DESCRIPTION', payload.materialDescription],
+      ['DATE', payload.date],
+      ['DR/INV No.', payload.drInvNumber],
+      ['VAM No.', payload.vamNumber],
+      ['PO / OBD No.', payload.po],
+      ['PRO No.', payload.proNumber],
+      ['PL/CV No.', payload.plateNumber],
+    ].filter(([, value]) => !value).map(([label]) => label as string)
+    : [
       ['MATERIAL No.', payload.materialNumber],
       ['MATERIAL DESCRIPTION', payload.materialDescription],
       ['DATE', payload.date],
@@ -305,174 +315,212 @@ export const LogBookView: React.FC = () => {
                 <option value="Outbound">Outbound</option>
               </select>
             </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Material Document (DR/INV No.) <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={materialDoc}
-                onChange={e => setMaterialDoc(e.target.value)}
-                placeholder="Material document"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Outbound Delivery / Purchase Order <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={deliveryPo}
-                onChange={e => setDeliveryPo(e.target.value)}
-                placeholder="Purchase or delivery order"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
+            {transactionType === 'Inbound' && (
+              <>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Material No. <span className="text-rose-500">*</span></label>
+                  <MasterOptionInput category="material_number" label="Material number" value={materialNumber} onChange={setMaterialNumber} pairedValue={materialDescription} onPair={setMaterialDescription} placeholder="Material number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+                <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Material Description <span className="text-rose-500">*</span></label><MasterOptionInput category="material_description" label="Material description" value={materialDescription} onChange={setMaterialDescription} pairedValue={materialNumber} onPair={setMaterialNumber} placeholder="Material description" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" /></div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Date <span className="text-rose-500">*</span></label>
+                  <input type="date" value={grDate} onChange={e => setGrDate(e.target.value)} className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">DR/INV No. <span className="text-rose-500">*</span></label>
+                  <input type="text" value={materialDoc} onChange={e => setMaterialDoc(e.target.value)} placeholder="DR/INV number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">VAM No. <span className="text-rose-500">*</span></label>
+                  <MasterOptionInput category="vam_number" label="VAM number" value={vamNumber} onChange={setVamNumber} placeholder="VAM number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">PO/OBD No. <span className="text-rose-500">*</span></label>
+                  <input type="text" value={deliveryPo} onChange={e => setDeliveryPo(e.target.value)} placeholder="PO / OBD number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">PRO No. <span className="text-rose-500">*</span></label>
+                  <input type="text" value={proNumber} onChange={e => setProNumber(e.target.value)} placeholder="PRO number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">PL/CV No. <span className="text-rose-500">*</span></label>
+                  <MasterOptionInput category="plate_number" label="Plate number" value={plateNumber} onChange={setPlateNumber} placeholder="Plate number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+              </>
+            )}
+            {transactionType === 'Outbound' && (
+              <>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Material Document (DR/INV No.) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={materialDoc}
+                    onChange={e => setMaterialDoc(e.target.value)}
+                    placeholder="Material document"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Outbound Delivery / Purchase Order <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={deliveryPo}
+                    onChange={e => setDeliveryPo(e.target.value)}
+                    placeholder="Purchase or delivery order"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
+              </>
+            )}
           </div>
+          {transactionType === 'Outbound' && (
+            <>
+              {/* Grid row 2 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    GR Date <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={grDate}
+                    onChange={e => setGrDate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
 
-          {/* Grid row 2 */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                GR Date <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="date"
-                value={grDate}
-                onChange={e => setGrDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Material Number <span className="text-rose-500">*</span>
+                  </label>
+                  <MasterOptionInput category="material_number" label="Material number" value={materialNumber} onChange={setMaterialNumber} pairedValue={materialDescription} onPair={setMaterialDescription} placeholder="Material number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Material Number <span className="text-rose-500">*</span>
-              </label>
-              <MasterOptionInput category="material_number" label="Material number" value={materialNumber} onChange={setMaterialNumber} pairedValue={materialDescription} onPair={setMaterialDescription} placeholder="Material number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
-            </div>
+                <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Material Description <span className="text-rose-500">*</span></label><MasterOptionInput category="material_description" label="Material description" value={materialDescription} onChange={setMaterialDescription} pairedValue={materialNumber} onPair={setMaterialNumber} placeholder="Material description" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" /></div>
 
-            <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Material Description <span className="text-rose-500">*</span></label><MasterOptionInput category="material_description" label="Material description" value={materialDescription} onChange={setMaterialDescription} pairedValue={materialNumber} onPair={setMaterialNumber} placeholder="Material description" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" /></div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Vendor Site Number
+                  </label>
+                  <MasterOptionInput category="vendor_site_number" label="Vendor site number" value={vendorSiteNumber} onChange={setVendorSiteNumber} placeholder="Vendor site number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Vendor Site Number
-              </label>
-              <MasterOptionInput category="vendor_site_number" label="Vendor site number" value={vendorSiteNumber} onChange={setVendorSiteNumber} placeholder="Vendor site number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
-            </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    VAM Number <span className="text-rose-500">*</span>
+                  </label>
+                  <MasterOptionInput category="vam_number" label="VAM number" value={vamNumber} onChange={setVamNumber} placeholder="VAM number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
+              </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                VAM Number <span className="text-rose-500">*</span>
-              </label>
-              <MasterOptionInput category="vam_number" label="VAM number" value={vamNumber} onChange={setVamNumber} placeholder="VAM number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
-            </div>
-          </div>
+              {/* Grid row 3 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    PRO No. (PRD No.) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={proNumber}
+                    onChange={e => setProNumber(e.target.value)}
+                    placeholder="PRO / PRD number"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
 
-          {/* Grid row 3 */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-5">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                PRO No. (PRD No.) <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={proNumber}
-                onChange={e => setProNumber(e.target.value)}
-                placeholder="PRO / PRD number"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Freight Order
+                  </label>
+                  <input
+                    type="text"
+                    value={freightOrder}
+                    onChange={e => setFreightOrder(e.target.value)}
+                    placeholder="Freight order"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Freight Order
-              </label>
-              <input
-                type="text"
-                value={freightOrder}
-                onChange={e => setFreightOrder(e.target.value)}
-                placeholder="Freight order"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    No. of Pallets / Packages
+                  </label>
+                  <MasterOptionInput category="pallet_count" label="Number of pallets" value={String(numPackages)} onChange={value => setNumPackages(value)} placeholder="Number of pallets" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                No. of Pallets / Packages
-              </label>
-              <MasterOptionInput category="pallet_count" label="Number of pallets" value={String(numPackages)} onChange={value => setNumPackages(value)} placeholder="Number of pallets" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
-            </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Plate Number (PL/CV No.) <span className="text-rose-500">*</span>
+                  </label>
+                  <MasterOptionInput category="plate_number" label="Plate number" value={plateNumber} onChange={setPlateNumber} placeholder="Plate number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Plate Number (PL/CV No.) <span className="text-rose-500">*</span>
-              </label>
-              <MasterOptionInput category="plate_number" label="Plate number" value={plateNumber} onChange={setPlateNumber} placeholder="Plate number" className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]" />
-            </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Retention / Disposal Date
+                  </label>
+                  <input
+                    type="date"
+                    value={retentionDate}
+                    onChange={e => setRetentionDate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Retention Status</label>
+                  <select value={retentionStatus} onChange={e=>setRetentionStatus(e.target.value as typeof retentionStatus)} className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm">
+                    <option value="Active">Active</option><option value="Semi-Active">Semi-Active</option><option value="Near Expiry">Near Expiry</option><option value="Disposal Due">Disposal Due</option>
+                  </select>
+                </div>
+              </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Retention / Disposal Date
-              </label>
-              <input
-                type="date"
-                value={retentionDate}
-                onChange={e => setRetentionDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">Retention Status</label>
-              <select value={retentionStatus} onChange={e=>setRetentionStatus(e.target.value as typeof retentionStatus)} className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm">
-                <option value="Active">Active</option><option value="Semi-Active">Semi-Active</option><option value="Near Expiry">Near Expiry</option><option value="Disposal Due">Disposal Due</option>
-              </select>
-            </div>
-          </div>
+              {/* Personnel Row: Operator, Encoder, Checker */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 pt-2">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Operator / MHE Driver <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={operator}
+                    onChange={e => setOperator(e.target.value)}
+                    placeholder="Operator name"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
 
-          {/* Personnel Row: Operator, Encoder, Checker */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 pt-2">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Operator / MHE Driver <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={operator}
-                onChange={e => setOperator(e.target.value)}
-                placeholder="Operator name"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Encoder
+                  </label>
+                  <input
+                    type="text"
+                    value={encoder}
+                    onChange={e => setEncoder(e.target.value)}
+                    placeholder="Encoder name"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Encoder
-              </label>
-              <input
-                type="text"
-                value={encoder}
-                onChange={e => setEncoder(e.target.value)}
-                placeholder="Encoder name"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Checker / Floor Verifier
-              </label>
-              <input
-                type="text"
-                value={checker}
-                onChange={e => setChecker(e.target.value)}
-                placeholder="Checker name"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
-              />
-            </div>
-          </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Checker / Floor Verifier
+                  </label>
+                  <input
+                    type="text"
+                    value={checker}
+                    onChange={e => setChecker(e.target.value)}
+                    placeholder="Checker name"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
+                  />
+                </div>
+              </div>
+            </>
+          )}
 
           {entryError && (
             <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
