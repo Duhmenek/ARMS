@@ -12,9 +12,10 @@ interface Props {
   label: string;
   placeholder?: string;
   className?: string;
+  required?: boolean;
 }
 
-export const MasterOptionInput: React.FC<Props> = ({ category, value, onChange, pairedValue = '', onPair, label, placeholder, className = '' }) => {
+export const MasterOptionInput: React.FC<Props> = ({ category, value, onChange, pairedValue = '', onPair, label, placeholder, className = '', required }) => {
   const [options, setOptions] = useState<MasterOption[]>([]);
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -86,6 +87,7 @@ export const MasterOptionInput: React.FC<Props> = ({ category, value, onChange, 
         onChange={event => { onChange(event.target.value); setOpen(true); }}
         className={className}
         autoComplete="off"
+        required={required}
       />
       {open && (
         <div className="absolute z-40 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">

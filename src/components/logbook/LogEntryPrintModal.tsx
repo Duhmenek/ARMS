@@ -165,7 +165,7 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
     setDraft(entry ? completionFromEntry(entry, linked?.archiveWeek) : defaultCompletion());
     setEditing(false);
     setError('');
-  }, [entry?.id]);
+  }, [entry?.id, files]);
 
   const dwellMinutes = dwellForTimes(draft.gateIn, draft.unloadingEnd);
   if (!currentEntry) return null;
@@ -299,69 +299,164 @@ export const LogEntryPrintModal: React.FC<LogEntryPrintModalProps> = ({ entry, o
         {error && <p role="alert" className="log-entry-screen-only mx-5 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
 
         <article id="log-entry-print" className="m-4 border border-slate-800 bg-white text-slate-900 sm:m-7">
-          <header className="flex items-center justify-between gap-4 border-b border-slate-800 bg-[#0A5C1D] px-5 py-3 text-white print:bg-[#0A5C1D]">
-            <div><p className="text-[8px] font-bold uppercase tracking-[0.2em] text-white/80">ARMS · Authority to Receive</p><h1 className="mt-1 font-heading text-lg font-extrabold uppercase tracking-wide">AUTHORITY TO RECEIVE</h1></div>
-            <div className="shrink-0 text-right"><p className="text-[8px] font-bold uppercase tracking-[0.15em] text-white/80">Unique Code</p><p className="mt-1 font-mono text-lg font-black tracking-wider">{currentEntry.uniqueCode}</p></div>
-          </header>
+          {currentEntry.transactionType === "Outbound" ? (
+          <>
+            <header className="flex items-center justify-between gap-4 border-b border-slate-800 bg-[#0A5C1D] px-5 py-3 text-white print:bg-[#0A5C1D]">
+              <div><p className="text-[8px] font-bold uppercase tracking-[0.2em] text-white/80">ARMS · Activity Report</p><h1 className="mt-1 font-heading text-lg font-extrabold uppercase tracking-wide">ACTIVITY REPORT</h1></div>
+              <div className="shrink-0 text-right"><p className="text-[8px] font-bold uppercase tracking-[0.15em] text-white/80">Unique Code</p><p className="mt-1 font-mono text-lg font-black tracking-wider">{currentEntry.uniqueCode}</p></div>
+            </header>
 
-          <div className="border-b border-slate-800 px-3 py-1.5"><p className={rowLabel}>Select Transaction</p><p className="mt-0.5 text-[11px] font-bold">{currentEntry.transactionType}</p></div>
+            <section className="grid grid-cols-2 gap-3 border-b border-slate-800 px-3 py-1.5 text-[10px]">
+              <div className="space-y-1 border-r border-slate-800 pr-2">
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">TO:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.outboundTo || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">DATE:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.date || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">PRO #:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.proNumber || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">TRUCKER:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.trucker || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">DRIVER:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.driver || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">HELPER:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.helper || "--"}</span></div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">PLATE #:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.plateNumber || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">DR #:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.drInvNumber || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">SI #:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.siNumber || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">SEAL #:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.sealNumber || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">OUTBOUND #:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.outboundNumber || "--"}</span></div>
+                <div className="flex justify-between"><span className="font-bold uppercase text-[8px] text-slate-600">PO #:</span><span className="text-[10px] font-bold text-slate-900">{currentEntry.po || "--"}</span></div>
+              </div>
+            </section>
 
-          <section className="grid grid-cols-2 border-l border-slate-800">
-            {field('MATERIAL No.', currentEntry.materialNumber, 'col-span-2 border-r-0')}
-            {field('MATERIAL DESCRIPTION', currentEntry.materialDescription, 'col-span-2 border-r-0')}
-            {field('DATE', currentEntry.date)}{field('PO / OBD No.', currentEntry.po, 'border-r-0')}
-            {field('DR/INV No.', currentEntry.drInvNumber)}{field('PRO No. (PRD No.)', currentEntry.proNumber, 'border-r-0')}
-            {field('VAM No.', currentEntry.vamNumber)}{field('PL/CV No.', currentEntry.plateNumber, 'border-r-0')}
-            {field('Operator', currentEntry.operator, 'col-span-2 border-r-0')}
-          </section>
+            <section className="grid grid-cols-4 gap-3 border-b border-slate-800 px-3 py-1.5 text-[10px]">
+              <div className="border-r border-slate-800 pr-2"><span className="font-bold uppercase text-[8px] text-slate-600">TYPE OF MOVEMENT:</span><br/><span className="text-[10px] font-bold text-slate-900">OUTBOUND</span></div>
+              <div className="border-r border-slate-800 pr-2"><span className="font-bold uppercase text-[8px] text-slate-600">WH LOCATION:</span><br/><span className="text-[10px] font-bold text-slate-900">{currentEntry.locationId || ""}</span></div>
+              <div className="border-r border-slate-800 pr-2"><span className="font-bold uppercase text-[8px] text-slate-600">STARTING TIME:</span><br/><span className="text-[10px] font-bold text-slate-900">{currentEntry.startingTime || ""}</span></div>
+              <div><span className="font-bold uppercase text-[8px] text-slate-600">TIME FINISHED:</span><br/><span className="text-[10px] font-bold text-slate-900">{currentEntry.timeFinished || ""}</span></div>
+            </section>
 
-          <section className="border-b border-slate-800">
-            <h2 className="border-y border-slate-800 bg-slate-100 px-3 py-1.5 text-[9px] font-extrabold uppercase tracking-[0.14em]">Inspection Checklist</h2>
-            <table className="w-full border-collapse text-xs">
-              <thead><tr className="bg-slate-50 text-[8px] font-extrabold uppercase tracking-wider"><th className="border-b border-r border-slate-800 px-3 py-1 text-left">Condition</th><th className="w-16 border-b border-r border-slate-800 px-2 py-1 text-center">OK</th><th className="w-20 border-b border-slate-800 px-2 py-1 text-center">NOT OK</th></tr></thead>
-              <tbody>{inspections.map(item => <tr key={item.field}>
-                <th scope="row" className="border-b border-r border-slate-800 px-3 py-1 text-left text-[8px] font-bold uppercase tracking-wide">{item.label}</th>
-                {(['OK','NOT OK'] as const).map(value => <td key={value} className="h-5 border-b border-r border-slate-800 px-2 py-1 text-center text-sm font-black last:border-r-0">
-                  {editing ? <label className="flex h-full min-w-0 items-center justify-center"><input type="radio" name={`inspection-${item.field}`} checked={draft[item.field]===value} onChange={()=>setInspection(item.field,value)} className="box-border min-w-0 h-3 w-3 accent-[#0A5C1D]" /></label>
-                    : currentEntry[item.field]===value ? '✓' : ''}
-                </td>)}
-              </tr>)}</tbody>
-            </table>
-          </section>
+            <section className="grid grid-cols-1 gap-3 border-b border-slate-800 px-3 py-1.5 text-[10px]">
+              <div><span className="font-bold uppercase text-[8px] text-slate-600">CARGO TYPE:</span><br/><span className="text-[10px] font-bold text-slate-900">{currentEntry.cargoType || ""}</span></div>
+            </section>
 
-          <section className="border-b border-slate-800">
-            <h2 className="border-b border-slate-800 bg-slate-100 px-3 py-1.5 text-[9px] font-extrabold uppercase tracking-[0.14em]">Delivery truck</h2>
-            <div className="grid grid-cols-4">
-              {blankField('Gate In',editing?draft.gateIn:(currentEntry.gateIn||''),editing,'',value=>setDelivery('gateIn',value))}
-              {blankField('Unloading Start',editing?draft.unloadingStart:(currentEntry.unloadingStart||''),editing,'',value=>setDelivery('unloadingStart',value))}
-              {blankField('Unloading End',editing?draft.unloadingEnd:(currentEntry.unloadingEnd||''),editing,'',value=>setDelivery('unloadingEnd',value))}
-              {blankField('Dwell time','',editing,'border-r-0')}
-            </div>
-          </section>
+            <section className="border-b border-slate-800 px-3 py-1.5">
+              <table className="w-full border-collapse text-[9px]">
+                <thead>
+                  <tr className="bg-slate-100 text-[8px] font-extrabold uppercase tracking-wider text-slate-700">
+                    <th className="border border-slate-800 px-2 py-1 text-center">QTY.</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">UOM</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">ITEM CODE</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">DESCRIPTION</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">BATCH #</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">PD</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">ED</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">PALLET NO.</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">TOTAL CASES</th>
+                    <th className="border border-slate-800 px-2 py-1 text-center">TOTAL WEIGHT</th>
+                  </tr>
+                </thead>
+                <tbody className="text-[10px] font-bold text-slate-900">
+                  {[...Array(10).keys()].map((idx) => (
+                    <tr key={'item-' + idx}>
+                      <td className="border border-slate-800 px-2 py-1 text-center">--</td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                      <td className="border border-slate-800 px-2 py-1 text-center"></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
 
-          <div className="flex justify-between gap-2 px-2 py-1 text-[7px] text-slate-500"><p>Created: {timestamp(currentEntry.createdAt)}</p><p>Prepared by: {display(currentEntry.createdBy)}</p></div>
+            <section className="grid grid-cols-3 border-t border-slate-800 px-3 py-1.5 text-[9px] text-center">
+              <div className="border-r border-slate-800 pr-2 h-[80px] flex flex-col justify-between">
+                <span className="font-bold uppercase text-[8px] text-slate-600">CHECKED BY:</span>
+                <span className="text-xs text-slate-500 uppercase tracking-tiny">Checker / Adsia Representative</span>
+                <div className="mt-2 text-[10px] font-bold text-slate-900">{currentEntry.checkedBy || "--"}</div>
+              </div>
+              <div className="border-r border-slate-800 pr-2 h-[80px] flex flex-col justify-between">
+                <span className="font-bold uppercase text-[8px] text-slate-600">VERIFIED BY:</span>
+                <span className="text-xs text-slate-500 uppercase tracking-tiny">Adsia Logistics Warehouse Supervisor</span>
+                <div className="mt-2 text-[10px] font-bold text-slate-900">{currentEntry.verifiedBy || "--"}</div>
+              </div>
+              <div className="h-[80px] flex flex-col justify-between">
+                <span className="font-bold uppercase text-[8px] text-slate-600">RECEIVED BY:</span>
+                <span className="text-xs text-slate-500 uppercase tracking-tiny">Customer / Driver / Signature Over Printed Name</span>
+                <div className="mt-2 text-[10px] font-bold text-slate-900">{currentEntry.receivedBy || "--"}</div>
+              </div>
+            </section>
 
-          <section className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] overflow-hidden border-b border-slate-800">
-            {(['left','right'] as const).map(side => <ManualBatchBlock key={side} side={side} rows={draft.batchDetails[side]} breakdown={draft.breakdown[side]} editable={editing} onBatchChange={setBatchCharacter} onBreakdownChange={setBreakdown} />)}
-          </section>
+            <footer className="border-t border-slate-800 px-2 py-1 text-right text-[7px] font-bold mt-2">1 of 1</footer>
+          </>
+          ) : (
+          <>
+            <header className="flex items-center justify-between gap-4 border-b border-slate-800 bg-[#0A5C1D] px-5 py-3 text-white print:bg-[#0A5C1D]">
+              <div><p className="text-[8px] font-bold uppercase tracking-[0.2em] text-white/80">ARMS · Authority to Receive</p><h1 className="mt-1 font-heading text-lg font-extrabold uppercase tracking-wide">AUTHORITY TO RECEIVE</h1></div>
+              <div className="shrink-0 text-right"><p className="text-[8px] font-bold uppercase tracking-[0.15em] text-white/80">Unique Code</p><p className="mt-1 font-mono text-lg font-black tracking-wider">{currentEntry.uniqueCode}</p></div>
+            </header>
 
-          <section className="border-b border-slate-800">
-            <h2 className="px-2 py-1 text-[8px] font-extrabold uppercase tracking-[0.12em]">REMARKS</h2>
-            {editing ? <textarea value={draft.remarks} onChange={event=>setDraft(current=>({...current,remarks:event.target.value}))} aria-label="Remarks" className="log-entry-remarks h-[54px] w-full resize-y border-t border-slate-800 px-2 py-1 text-[10px] outline-none" />
-              : <div className="log-entry-remarks min-h-[54px] border-t border-slate-800 px-2 py-1 text-[10px] whitespace-pre-wrap">{currentEntry.remarks}</div>}
-          </section>
+            <div className="border-b border-slate-800 px-3 py-1.5"><p className={rowLabel}>Select Transaction</p><p className="mt-0.5 text-[11px] font-bold">{currentEntry.transactionType}</p></div>
 
-          <section className="grid grid-cols-5 border-t border-slate-800">
-            {[
-              ['TEST WEIGHT', ''], ['MATERIAL DOC', ''],
-              ['DELIVERY BY', 'TRUCKERS REPRESENTATIVE / SIGNATURE OVER PRINTED NAME'],
-              ['CHECKED BY', 'SIGNATURE OVER PRINTED NAME'], ['POSTED BY', 'SIGNATURE OVER PRINTED NAME'],
-            ].map(([label, sublabel]) => <div key={label} className="log-entry-signature-box flex min-h-[75px] flex-col border-r border-slate-800 px-1.5 py-1.5 text-center last:border-r-0">
-              <span className="text-[7px] font-extrabold uppercase tracking-wide">{label}</span><span className="flex-1" />
-              {sublabel && <span className="text-[5px] font-semibold uppercase leading-tight">{sublabel}</span>}
-            </div>)}
-          </section>
-          <footer className="border-t border-slate-800 px-2 py-1 text-right text-[7px] font-bold">1 of 1</footer>
+            <section className="grid grid-cols-2 border-l border-slate-800">
+              {field('MATERIAL No.', currentEntry.materialNumber, 'col-span-2 border-r-0')}
+              {field('MATERIAL DESCRIPTION', currentEntry.materialDescription, 'col-span-2 border-r-0')}
+              {field('DATE', currentEntry.date)}{field('PO / OBD No.', currentEntry.po, 'border-r-0')}
+              {field('DR/INV No.', currentEntry.drInvNumber)}{field('PRO No. (PRD No.)', currentEntry.proNumber, 'border-r-0')}
+              {field('VAM No.', currentEntry.vamNumber)}{field('PL/CV No.', currentEntry.plateNumber, 'border-r-0')}
+              {field('Operator', currentEntry.operator || '', 'col-span-2 border-r-0')}
+            </section>
+
+            <section className="border-b border-slate-800">
+              <h2 className="border-y border-slate-800 bg-slate-100 px-3 py-1.5 text-[9px] font-extrabold uppercase tracking-[0.14em]">Inspection Checklist</h2>
+              <table className="w-full border-collapse text-xs">
+                <thead><tr className="bg-slate-50 text-[8px] font-extrabold uppercase tracking-wider"><th className="border-b border-r border-slate-800 px-3 py-1 text-left">Condition</th><th className="w-16 border-b border-r border-slate-800 px-2 py-1 text-center">OK</th><th className="w-20 border-b border-slate-800 px-2 py-1 text-center">NOT OK</th></tr></thead>
+                <tbody>{inspections.map(item => <tr key={item.field}>
+                  <th scope="row" className="border-b border-r border-slate-800 px-3 py-1 text-left text-[8px] font-bold uppercase tracking-wide">{item.label}</th>
+                  {(['OK','NOT OK'] as const).map(value => <td key={value} className="h-5 border-b border-r border-slate-800 px-2 py-1 text-center text-sm font-black last:border-r-0">
+                    {editing ? <label className="flex h-full min-w-0 items-center justify-center"><input type="radio" name={`inspection-${item.field}`} checked={draft[item.field]===value} onChange={()=>setInspection(item.field,value)} className="box-border min-w-0 h-3 w-3 accent-[#0A5C1D]" /></label>
+                      : currentEntry[item.field]===value ? '✓' : ''}
+                  </td>)}
+                </tr>)}</tbody>
+              </table>
+            </section>
+
+            <section className="border-b border-slate-800">
+              <h2 className="border-b border-slate-800 bg-slate-100 px-3 py-1.5 text-[9px] font-extrabold uppercase tracking-[0.14em]">Delivery truck</h2>
+              <div className="grid grid-cols-4">
+                {blankField('Gate In',editing?draft.gateIn:(currentEntry.gateIn||''),editing,'',value=>setDelivery('gateIn',value))}
+                {blankField('Unloading Start',editing?draft.unloadingStart:(currentEntry.unloadingStart||''),editing,'',value=>setDelivery('unloadingStart',value))}
+                {blankField('Unloading End',editing?draft.unloadingEnd:(currentEntry.unloadingEnd||''),editing,'',value=>setDelivery('unloadingEnd',value))}
+                {blankField('Dwell time','',editing,'border-r-0')}
+              </div>
+            </section>
+
+            <div className="flex justify-between gap-2 px-2 py-1 text-[7px] text-slate-500"><p>Created: {timestamp(currentEntry.createdAt)}</p><p>Prepared by: {display(currentEntry.createdBy)}</p></div>
+
+            <section className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] overflow-hidden border-b border-slate-800">
+              {(['left','right'] as const).map(side => <ManualBatchBlock key={side} side={side} rows={draft.batchDetails[side]} breakdown={draft.breakdown[side]} editable={editing} onBatchChange={setBatchCharacter} onBreakdownChange={setBreakdown} />)}
+            </section>
+
+            <section className="border-b border-slate-800">
+              <h2 className="px-2 py-1 text-[8px] font-extrabold uppercase tracking-[0.12em]">REMARKS</h2>
+              {editing ? <textarea value={draft.remarks} onChange={event=>setDraft(current=>({...current,remarks:event.target.value}))} aria-label="Remarks" className="log-entry-remarks h-[54px] w-full resize-y border-t border-slate-800 px-2 py-1 text-[10px] outline-none" />
+                : <div className="log-entry-remarks min-h-[54px] border-t border-slate-800 px-2 py-1 text-[10px] whitespace-pre-wrap">{currentEntry.remarks}</div>}
+            </section>
+
+            <section className="grid grid-cols-5 border-t border-slate-800">
+              {[
+                ['TEST WEIGHT', ''], ['MATERIAL DOC', ''],
+                ['DELIVERY BY', 'TRUCKERS REPRESENTATIVE / SIGNATURE OVER PRINTED NAME'],
+                ['CHECKED BY', 'SIGNATURE OVER PRINTED NAME'], ['POSTED BY', 'SIGNATURE OVER PRINTED NAME'],
+              ].map(([label, sublabel]) => <div key={label} className="log-entry-signature-box flex min-h-[75px] flex-col border-r border-slate-800 px-1.5 py-1.5 text-center last:border-r-0">
+                <span className="text-[7px] font-extrabold uppercase tracking-wide">{label}</span><span className="flex-1" />
+                {sublabel && <span className="text-[5px] font-semibold uppercase leading-tight">{sublabel}</span>}
+              </div>)}
+            </section>
+          </>
+          )}
         </article>
       </div>
     </div>

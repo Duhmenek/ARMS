@@ -11,7 +11,7 @@ interface AppContextType {
   files: FileRecord[]; borrowRequests: BorrowRequest[]; storageLocations: StorageLocationOption[];
   refreshStorageLocations: () => Promise<void>;
   addFileRecord: (data: any) => Promise<FileRecord>; updateFileRecord: (id: string, updates: Partial<FileRecord>) => Promise<void>;
-  deleteFileRecord: (id: string) => Promise<void>; returnBorrowedFile: (armsRef: string) => Promise<void>;
+  deleteFileRecord: (id: string) => Promise<void>; returnBorrowedFile: (armsRef: string) => Promise<void>; deleteLogEntry: (id: string) => Promise<void>;
   markPhysicalBorrowed: (id: string, staffName: string, notes?: string, borrowedAt?: string) => Promise<void>; markPhysicalReturned: (id: string) => Promise<void>;
   submitBorrowRequest: (params: {armsRef:string;familyName:string;givenName:string;designation:string;purpose:string;date:string}) => Promise<{transactionSeries:string;armsRef:string}>;
   logEntries: LogEntry[]; createLogEntry: (entry: LogEntryCreateInput) => Promise<LogEntry>; archiveLogEntry: (id:string,completion:LogEntryCompletionInput)=>Promise<LogEntry>;
@@ -92,6 +92,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   const markAllNotificationsRead=async()=>{await Promise.all(notifications.filter(n=>!n.isRead).map(n=>api(`/private/notifications/${encodeURIComponent(n.id)}`,json('PATCH',{isRead:true}))));await refreshData();};
   const toggleStarNotification=async(id:string)=>{const item=notifications.find(n=>n.id===id);if(!item)return;await api(`/private/notifications/${encodeURIComponent(id)}`,json('PATCH',{isStarred:!item.isStarred}));await refreshData();};
   const deleteNotification=async(id:string)=>{await api(`/private/notifications/${encodeURIComponent(id)}`,json('DELETE'));await refreshData();};
+  const deleteLogEntry=async(id:string)=>{await api(`/private/log-entries/${encodeURIComponent(id)}`,json('DELETE'));await refreshData();showToast('Log entry deleted');};
   const addDailyLog=async(data:Omit<DailyLogCount,'id'|'submittedAt'>)=>{await api('/private/log-counts',json('POST',data));await refreshData();showToast(`Shift log counts recorded for ${data.date}`);};
   const createLogEntry=async(entry:LogEntryCreateInput):Promise<LogEntry>=>{const saved=await api<LogEntry>('/private/log-entries',json('POST',entry));await refreshData();showToast(`Pre-Print Form ${saved.uniqueCode} saved`);return saved;};
   const archiveLogEntry=async(id:string,completion:LogEntryCompletionInput):Promise<LogEntry>=>{const saved=await api<LogEntry>(`/private/log-entries/${encodeURIComponent(id)}/archive`,json('POST',completion));await refreshData();showToast(`Authority to Receive ${saved.uniqueCode} archived`);return saved;};
@@ -99,7 +100,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   const borrowed=files.filter(file=>file.status==='Borrowed'||file.physicalStatus==='Borrowed').length;
   const pendingForLog=dailyLogs[0]?dailyLogs[0].inbound+dailyLogs[0].outbound+dailyLogs[0].scrap+dailyLogs[0].inventory:0;
   const kpiMetrics={transactions:files.length,pendingForLog,borrowed,activeUsers:activeUsers.length,transactionsDelta:'Live local data',pendingForLogDelta:'Live local data',borrowedDelta:'Live local data',activeUsersDelta:`${activeUsers.length} online`};
-  const value:AppContextType={currentUser,isAuthenticated:!!currentUser,authLoading,authError,clearAuthError,login,logout,resetPassword,activeTab,setActiveTab,sidebarOpen,setSidebarOpen,files,borrowRequests,storageLocations,refreshStorageLocations,addFileRecord,updateFileRecord,deleteFileRecord,returnBorrowedFile,markPhysicalBorrowed,markPhysicalReturned,submitBorrowRequest,approveBorrowRequest,rejectBorrowRequest,notifications,unreadCount:notifications.filter(n=>!n.isRead).length,markNotificationRead,markAllNotificationsRead,toggleStarNotification,logEntries,createLogEntry,archiveLogEntry,deleteNotification,dailyLogs,addDailyLog,activities,activeUsers,kpiMetrics,toastMessage,showToast};
+  const value:AppContextType={currentUser,isAuthenticated:!!currentUser,authLoading,authError,clearAuthError,login,logout,resetPassword,activeTab,setActiveTab,sidebarOpen,setSidebarOpen,files,borrowRequests,storageLocations,refreshStorageLocations,addFileRecord,updateFileRecord,deleteFileRecord,deleteLogEntry,returnBorrowedFile,markPhysicalBorrowed,markPhysicalReturned,submitBorrowRequest,approveBorrowRequest,rejectBorrowRequest,notifications,unreadCount:notifications.filter(n=>!n.isRead).length,markNotificationRead,markAllNotificationsRead,toggleStarNotification,logEntries,createLogEntry,archiveLogEntry,deleteNotification,dailyLogs,addDailyLog,activities,activeUsers,kpiMetrics,toastMessage,showToast};
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 export const useApp=()=>{const context=useContext(AppContext);if(!context)throw new Error('useApp must be used within an AppProvider');return context;};

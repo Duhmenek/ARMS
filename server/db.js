@@ -214,6 +214,7 @@ const logEntryColumnMigrations = {
   checked_by: "TEXT NOT NULL DEFAULT \"\"",
   verified_by: "TEXT NOT NULL DEFAULT \"\"",
   received_by: "TEXT NOT NULL DEFAULT \"\"",
+  item_rows: "TEXT NOT NULL DEFAULT '[]'",
   storage_location_id: 'TEXT REFERENCES storage_locations(id)',
   vendor_site_number: "TEXT NOT NULL DEFAULT ''",
   material_description: "TEXT NOT NULL DEFAULT ''",

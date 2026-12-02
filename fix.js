@@ -1,0 +1,1 @@
+const fs = require('fs'); let s = fs.readFileSync('server/index.js', 'utf8'); s = s.replace('Complete all required fields: \\\\', 'Complete all required fields: \'); fs.writeFileSync('server/index.js', s); console.log('Fixed');

@@ -1,0 +1,1 @@
+const fs=require("fs"); let s=fs.readFileSync("server/index.js","utf8"); s=s.split("error: Complete all required fields: }");").join("error: `Complete all required fields: ${missing.join(\", \")}`;"); fs.writeFileSync("server/index.js",s); console.log("Fixed");

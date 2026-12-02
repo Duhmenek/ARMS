@@ -36,16 +36,22 @@ const mapLogEntry = row => {
   const normalizeBreakdown=side=>({...blankBreakdown(),...(breakdown?.[side]||{})});
   return {
     id:row.id,uniqueCode:row.unique_code,transactionType:row.transaction_type,materialNumber:row.material_number,
-    locationId:row.storage_location_id||'',
+    locationId:row.storage_location_id||"",
     materialDescription:row.material_description,date:row.gr_date,po:row.po,drInvNumber:row.dr_inv_number,
     proNumber:row.pro_number,vamNumber:row.vam_number,plateNumber:row.plate_number,operator:row.operator,
+    // Outbound fields
+    outboundTo:row.outbound_to||"",trucker:row.trucker||"",driver:row.driver||"",helper:row.helper||"",
+    siNumber:row.si_number||"",sealNumber:row.seal_number||"",outboundNumber:row.outbound_number||"",
+    typeOfMovement:row.type_of_movement||"OUTBOUND",startingTime:row.starting_time||"",timeFinished:row.time_finished||"",
+    cargoType:row.cargo_type||"",checkedBy:row.checked_by||"",verifiedBy:row.verified_by||"",receivedBy:row.received_by||"",
+    itemRows:JSON.parse(row.item_rows||"[]"),
     materialCondition:row.inspection_material_condition,truckCvCondition:row.inspection_truck_cv_condition,
     noInfestation:row.inspection_no_infestation,truckCvOdor:row.inspection_truck_cv_odor,truckCvSeal:row.inspection_truck_cv_seal,
     gateIn:row.delivery_truck_gate_in,unloadingStart:row.delivery_truck_unloading_start,
     unloadingEnd:row.delivery_truck_unloading_end,dwellMinutes:row.delivery_truck_dwell_minutes,
-    batchDetails:{left:normalizeRows('left'),right:normalizeRows('right')},
-    breakdown:{left:normalizeBreakdown('left'),right:normalizeBreakdown('right')},
-    remarks:row.remarks||'',status:row.status||'Pre-Print',createdBy:row.created_by_name||'',createdAt:row.created_at,
+    batchDetails:{left:normalizeRows("left"),right:normalizeRows("right")},
+    breakdown:{left:normalizeBreakdown("left"),right:normalizeBreakdown("right")},
+    remarks:row.remarks||"",status:row.status||"Pre-Print",createdBy:row.created_by_name||"",createdAt:row.created_at,
   };
 };
 const recordView = row => ({
@@ -476,45 +482,102 @@ app.post('/api/private/log-entries', (req,res) => {
   const input=req.body||{};
   const transactionType=String(input.transactionType||'').trim();
   if(!['Inbound','Outbound'].includes(transactionType)) return res.status(400).json({error:'Transaction must be Inbound or Outbound'});
-  const required=[
-    ['Select Transaction',transactionType],
-    ['MATERIAL No.',input.materialNumber],
-    ['MATERIAL DESCRIPTION',input.materialDescription],
-    ['DATE',input.date],
-    ['DR/INV No.',input.drInvNumber],
-    ['VAM No.',input.vamNumber],
+  if (transactionType === "Inbound") {
+    const required = [
+      ["Select Transaction", transactionType],
+      ["MATERIAL No.", input.materialNumber],
+      ["MATERIAL DESCRIPTION", input.materialDescription],
+      ["DATE", input.date],
+      ["DR/INV No.", input.drInvNumber],
+      ["VAM No.", input.vamNumber],
+      ["PO / OBD No.", input.po],
+      ["PRO No. (PRD No.)", input.proNumber],
+      ["PL/CV No.", input.plateNumber],
+    ];
+    const missing = required.filter(([, value]) => !String(value ?? "").trim()).map(([label]) => label);
+    if (missing.length) return res.status(400).json({ error: "Complete all required fields: " + missing.join(", ") });
+  } else {
+    const required = [
+      ["Select Transaction", transactionType],
+      ["DATE", input.date],
+      ["TO:", input.outboundTo],
+      ["PRO #:", input.proNumber],
+      ["TRUCKER:", input.trucker],
+      ["DRIVER:", input.driver],
+      ["PLATE #:", input.plateNumber],
+      ["DR #:", input.drInvNumber],
+      ["OUTBOUND #:", input.outboundNumber],
+      ["PO #:", input.po],
+    ];
+    const missing = required.filter(([, value]) => !String(value ?? "").trim()).map(([label]) => label);
+    if (missing.length) return res.status(400).json({ error: "Complete all required fields: " + missing.join(", ") });
+  }
+
+  const locationId = String(input.locationId || "").trim() || null;
+  if (locationId && !db.prepare("SELECT id FROM storage_locations WHERE id=?").get(locationId)) return res.status(400).json({ error: "Selected BIN no longer exists" });
+
+  const create = db.transaction(() => {
+    const uniqueCode = nextLogUniqueCode();
+    const id = uuid();
     
-    ['PO / OBD No.',input.po],
-    ['PRO No. (PRD No.)',input.proNumber],
-    ['PL/CV No.',input.plateNumber],
-  ];
-  if (transactionType === "Outbound") { required.push(["Operator", input.operator]); }
-  const missing=required.filter(([,value])=>!String(value??'').trim()).map(([label])=>label);
-  if(missing.length) return res.status(400).json({error:`Complete all required fields: ${missing.join(', ')}`});
-  const fields={
-    materialNumber:String(input.materialNumber||'').trim(),
-    materialDescription:String(input.materialDescription||'').trim(),
-    date:String(input.date||'').trim(),
-    po:String(input.po||'').trim(),
-    drInvNumber:String(input.drInvNumber||'').trim(),
-    proNumber:String(input.proNumber||'').trim(),
-    operator: transactionType === 'Inbound' ? '' : String(input.operator||'').trim(),
-    vamNumber:String(input.vamNumber||'').trim(),
-    plateNumber:String(input.plateNumber||'').trim(),
-  };
-  const locationId=String(input.locationId||'').trim()||null;
-  if(locationId&&!db.prepare('SELECT id FROM storage_locations WHERE id=?').get(locationId)) return res.status(400).json({error:'Selected BIN no longer exists'});
-  const create=db.transaction(()=>{
-    const uniqueCode=nextLogUniqueCode();
-    const id=uuid();
-    db.prepare(`INSERT INTO log_entries
-      (id,unique_code,storage_location_id,transaction_type,material_number,material_description,gr_date,po,dr_inv_number,pro_number,vam_number,plate_number,operator,inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,created_by)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,uniqueCode,locationId,transactionType,fields.materialNumber,fields.materialDescription,fields.date,fields.po,fields.drInvNumber,fields.proNumber,fields.vamNumber,fields.plateNumber,fields.operator,null,null,null,null,null,null,null,null,null,req.user.id);
-    addActivity(req.user,'log_entry','Pre-Print Log Entry Created',`Created ${uniqueCode} for ${transactionType}`,uniqueCode,'Pre-Print');
-    const row=db.prepare('SELECT e.*,u.full_name AS created_by_name FROM log_entries e JOIN users u ON u.id=e.created_by WHERE e.id=?').get(id);
+    if (transactionType === "Inbound") {
+      db.prepare("INSERT INTO log_entries"
+        + "(id,unique_code,storage_location_id,transaction_type,material_number,material_description,gr_date,po,dr_inv_number,pro_number,vam_number,plate_number,operator,inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,created_by)"
+        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .run(id, uniqueCode, locationId, transactionType,
+          String(input.materialNumber || "").trim(),
+          String(input.materialDescription || "").trim(),
+          String(input.date || "").trim(),
+          String(input.po || "").trim(),
+          String(input.drInvNumber || "").trim(),
+          String(input.proNumber || "").trim(),
+          String(input.vamNumber || "").trim(),
+          String(input.plateNumber || "").trim(),
+          "", // operator is empty for Inbound
+          null, null, null, null, null, null, null, null, null, req.user.id);
+    } else {
+      // Outbound
+      db.prepare("INSERT INTO log_entries"
+        + "(id,unique_code,storage_location_id,transaction_type,material_number,material_description,gr_date,po,dr_inv_number,pro_number,vam_number,plate_number,operator,"
+        + "outbound_to,trucker,driver,helper,si_number,seal_number,outbound_number,type_of_movement,starting_time,time_finished,cargo_type,"
+        + "checked_by,verified_by,received_by,item_rows,"
+        + "inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,"
+        + "delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,created_by)"
+        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .run(id, uniqueCode, locationId, transactionType,
+          String(input.materialNumber || "").trim(),
+          String(input.materialDescription || "").trim(),
+          String(input.date || "").trim(),
+          String(input.po || "").trim(),
+          String(input.drInvNumber || "").trim(),
+          String(input.proNumber || "").trim(),
+          String(input.vamNumber || "").trim(),
+          String(input.plateNumber || "").trim(),
+          String(input.operator || "").trim(), // operator for Outbound
+          String(input.outboundTo || "").trim(),
+          String(input.trucker || "").trim(),
+          String(input.driver || "").trim(),
+          String(input.helper || "").trim(),
+          String(input.siNumber || "").trim(),
+          String(input.sealNumber || "").trim(),
+          String(input.outboundNumber || "").trim(),
+          String(input.typeOfMovement || "OUTBOUND").trim(),
+          String(input.startingTime || "").trim(),
+          String(input.timeFinished || "").trim(),
+          String(input.cargoType || "").trim(),
+          String(input.checkedBy || "").trim(),
+          String(input.verifiedBy || "").trim(),
+          String(input.receivedBy || "").trim(),
+          JSON.stringify(input.itemRows || []),
+          null, null, null, null, null,
+          null, null, null, null, req.user.id);
+    }
+    
+    addActivity(req.user, "log_entry", "Pre-Print Log Entry Created", `Created ${transactionType} for ${uniqueCode}`, uniqueCode, "Pre-Print");
+    const row = db.prepare("SELECT e.*,u.full_name AS created_by_name FROM log_entries e JOIN users u ON u.id=e.created_by WHERE e.id=?").get(id);
     return mapLogEntry(row);
   });
-  try { res.status(201).json(create()); } catch(error) { res.status(500).json({error:error.message}); }
+  try { res.status(201).json(create()); } catch (error) { res.status(500).json({ error: error.message }); }
 });
 app.post('/api/private/log-entries/:id/archive', (req,res) => {
   const prior=db.prepare('SELECT * FROM log_entries WHERE id=?').get(req.params.id);
@@ -534,7 +597,7 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
 
   const sourceBatches=input.batchDetails||{};
   const batchDetails={left:[],right:[]};
-  for(const side of ['left','right']){
+  for (const side of ['left','right']) {
     batchDetails[side]=Array.from({length:3},(_,index)=>{
       const row=Array.isArray(sourceBatches[side])?sourceBatches[side][index]||{}:{};
       return {

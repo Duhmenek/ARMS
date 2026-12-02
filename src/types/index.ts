@@ -60,7 +60,7 @@ export interface FileRecord {
   vamNumber: string;
   freightOrder: string;
   numPackages: number;
-  operator: string;
+  operator?: string;
   encoder: string;
   checker: string;
   plateNumber: string;
@@ -164,7 +164,7 @@ export interface LogEntry {
   proNumber: string;
   vamNumber: string;
   plateNumber: string;
-  operator: string;
+  operator?: string;
   materialCondition: 'OK' | 'NOT OK' | '' | null;
   truckCvCondition: 'OK' | 'NOT OK' | '' | null;
   noInfestation: 'OK' | 'NOT OK' | '' | null;
@@ -180,6 +180,22 @@ export interface LogEntry {
   status: 'Pre-Print' | 'Archived';
   createdBy: string;
   createdAt: string;
+  // Outbound-specific fields
+  outboundTo?: string;
+  trucker?: string;
+  driver?: string;
+  helper?: string;
+  siNumber?: string;
+  sealNumber?: string;
+  outboundNumber?: string;
+  typeOfMovement?: string;
+  startingTime?: string;
+  timeFinished?: string;
+  cargoType?: string;
+  checkedBy?: string;
+  verifiedBy?: string;
+  receivedBy?: string;
+  itemRows?: any[];
 }
 
 export interface LogEntryBatchRow {
