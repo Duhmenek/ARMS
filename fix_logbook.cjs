@@ -1,0 +1,1 @@
+const fs = require("fs"); let c = fs.readFileSync("src/components/logbook/LogBookView.tsx", "utf8"); console.log(c);

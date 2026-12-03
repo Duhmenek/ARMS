@@ -40,6 +40,7 @@ CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 CREATE TABLE IF NOT EXISTS storage_locations (
   id TEXT PRIMARY KEY, zone TEXT NOT NULL, shelf TEXT NOT NULL, folder TEXT NOT NULL,
   max_capacity INTEGER NOT NULL DEFAULT 1 CHECK(max_capacity > 0),
+  track_type TEXT NOT NULL DEFAULT 'Inbound' CHECK(track_type IN ('Inbound','Outbound')),
   UNIQUE(zone,shelf,folder)
 );
 CREATE TABLE IF NOT EXISTS records (
@@ -246,6 +247,21 @@ function ensureColumns(tableName, migrations) {
     if (!existing.has(name)) sqlite.exec(`ALTER TABLE ${tableName} ADD COLUMN ${name} ${definition}`);
   }
 }
+
+ensureColumns('log_entries', {
+  destination: "TEXT NOT NULL DEFAULT ''",
+  shipping_line: "TEXT NOT NULL DEFAULT ''",
+  van_plate_number: "TEXT NOT NULL DEFAULT ''",
+  cy_location: "TEXT NOT NULL DEFAULT ''",
+  van_type: "TEXT NOT NULL DEFAULT 'WV'",
+  fo_number: "TEXT NOT NULL DEFAULT ''",
+  activity_type: "TEXT NOT NULL DEFAULT 'STRIPPING/UNLOADING'",
+  van_truck_before: "TEXT NOT NULL DEFAULT ''",
+  van_truck_after: "TEXT NOT NULL DEFAULT ''",
+  material_condition_check: "TEXT NOT NULL DEFAULT ''",
+  pallet_truck_condition: "TEXT NOT NULL DEFAULT ''",
+  corrective_action: "TEXT NOT NULL DEFAULT ''",
+});
 
 ensureColumns('records', { material_description: "TEXT NOT NULL DEFAULT ''" });
 ensureColumns('record_batches', {

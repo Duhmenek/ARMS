@@ -1,4 +1,4 @@
-import express from 'express';
+﻿import express from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -39,11 +39,20 @@ const mapLogEntry = row => {
     locationId:row.storage_location_id||"",
     materialDescription:row.material_description,date:row.gr_date,po:row.po,drInvNumber:row.dr_inv_number,
     proNumber:row.pro_number,vamNumber:row.vam_number,plateNumber:row.plate_number,operator:row.operator,
-    // Outbound fields
-    outboundTo:row.outbound_to||"",trucker:row.trucker||"",driver:row.driver||"",helper:row.helper||"",
-    siNumber:row.si_number||"",sealNumber:row.seal_number||"",outboundNumber:row.outbound_number||"",
-    typeOfMovement:row.type_of_movement||"OUTBOUND",startingTime:row.starting_time||"",timeFinished:row.time_finished||"",
+    // Outbound ADSIA Activity Report fields (ALI-LFS-OPS-25-008 REV 00)
+    destination:row.destination||"",shippingLine:row.shipping_line||"",trucker:row.trucker||"",
+    vanPlateNumber:row.van_plate_number||"",cyLocation:row.cy_location||"",vanType:row.van_type||"WV",
+    sealNumber:row.seal_number||"",foNumber:row.fo_number||"",activityType:row.activity_type||"STRIPPING/UNLOADING",
     cargoType:row.cargo_type||"",checkedBy:row.checked_by||"",verifiedBy:row.verified_by||"",receivedBy:row.received_by||"",
+    // Checklist fields
+    vanTruckBefore:row.van_truck_before||"",vanTruckAfter:row.van_truck_after||"",
+    materialConditionCheck:row.material_condition_check||"",palletTruckCondition:row.pallet_truck_condition||"",
+    // Corrective action/remarks
+    correctiveAction:row.corrective_action||"",
+    // Legacy fields (for backward compatibility)
+    outboundTo:row.outbound_to||"",driver:row.driver||"",helper:row.helper||"",
+    siNumber:row.si_number||"",outboundNumber:row.outbound_number||"",
+    typeOfMovement:row.type_of_movement||"OUTBOUND",startingTime:row.starting_time||"",timeFinished:row.time_finished||"",
     itemRows:JSON.parse(row.item_rows||"[]"),
     materialCondition:row.inspection_material_condition,truckCvCondition:row.inspection_truck_cv_condition,
     noInfestation:row.inspection_no_infestation,truckCvOdor:row.inspection_truck_cv_odor,truckCvSeal:row.inspection_truck_cv_seal,
@@ -116,45 +125,78 @@ function upsertLocation(location, capacity = DEFAULT_FOLDER_CAPACITY, updateCapa
   const zone = String(location?.zone || '').trim();
   const shelf = String(location?.shelf || '').trim();
   const folder = String(location?.folder || '').trim();
+  const track_type = String(location?.track_type || 'Inbound').trim();
   if (!zone || !shelf || !folder) throw new Error('Zone, shelf, and folder are required');
+  if (!['Inbound', 'Outbound'].includes(track_type)) throw new Error('track_type must be Inbound or Outbound');
   const id = uuid();
   const existing = db.prepare('SELECT id FROM storage_locations WHERE zone=? AND shelf=? AND folder=?').get(zone,shelf,folder);
   if (existing) {
     if (updateCapacity) db.prepare('UPDATE storage_locations SET max_capacity=? WHERE id=?').run(Math.max(1, Number(capacity) || 1), existing.id);
     return existing.id;
   }
-  db.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity) VALUES(?,?,?,?,?)').run(id, zone, shelf, folder, Math.max(1, Number(capacity) || DEFAULT_FOLDER_CAPACITY));
+  db.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity,track_type) VALUES(?,?,?,?,?,?)').run(id, zone, shelf, folder, Math.max(1, Number(capacity) || DEFAULT_FOLDER_CAPACITY), track_type);
   return id;
 }
 function monthLabel(year, month) {
   return new Date(Number(year), Number(month) - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
 }
-function formatSlotLabel(location, year, month, week, sequence) {
-  const binLabel = location ? `${location.zone} / ${location.shelf} / ${location.folder}` : 'Unassigned BIN';
-  const period = year && month ? monthLabel(year, month) : 'Current Month';
-  return `${binLabel} · ${period} -> Week ${week || 1} -> Slot ${String(sequence || 1).padStart(2, '0')}`;
+
+// New BIN hierarchy format: [INB|OUT]27[01-12]W[1-4]
+// INB27[01-12]W[1-4] for Inbound, OUT27[01-12]W[1-4] for Outbound
+// 48 week slots per track (12 months × 4 weeks), 140 files/week, 560/month, 6720 total per track
+function getTrackPrefix(trackType) {
+  return trackType === 'Outbound' ? 'OUT' : 'INB';
 }
-function listStorageLocations(yearInput, monthInput) {
+
+function formatBinCode(trackType, year, month, week) {
+  const prefix = getTrackPrefix(trackType);
+  const yearStr = String(year).slice(-2); // e.g., "27" for 2027
+  const monthStr = String(month).padStart(2, '0');
+  const weekStr = String(week);
+  return `${prefix}${yearStr}${monthStr}W${weekStr}`;
+}
+
+function formatSlotLabel(location, year, month, week, sequence) {
+  if (!location) return 'Unassigned BIN';
+  const binCode = formatBinCode(location.track_type || 'Inbound', year, month, week);
+  return `${binCode} -> Slot ${String(sequence || 1).padStart(3, '0')}`;
+}
+
+function getMaxFilesPerWeek() { return 140; }
+function getMaxFilesPerMonth() { return 560; } // 140 × 4
+function getMaxFilesPerYear() { return 6720; } // 560 × 12
+function listStorageLocations(yearInput, monthInput, trackType) {
   const now = new Date();
   const year = Number(yearInput) || now.getFullYear();
   const month = Number(monthInput) || (now.getMonth() + 1);
-  const rows = db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,
+  
+  const maxFilesPerMonth = getMaxFilesPerMonth();
+  const maxFilesPerWeek = getMaxFilesPerWeek();
+  
+  // Filter by track_type if provided
+  const trackFilter = trackType ? ' AND l.track_type = ?' : '';
+  const trackParams = trackType ? [year, month, year, month, year, month, year, month, year, month, year, month, trackType] : [year, month, year, month, year, month, year, month, year, month, year, month];
+  
+  const rows = db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,l.track_type,
     COALESCE(a.status,'Open') AS archive_table_status,
     (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=?) AS month_count,
     (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=1) AS week1_count,
     (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=2) AS week2_count,
     (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=3) AS week3_count,
     (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=4) AS week4_count
-    FROM storage_locations l
-    LEFT JOIN month_bin_archives a ON a.location_id=l.id AND a.archive_year=? AND a.archive_month=?
-    ORDER BY l.zone,l.shelf,l.folder`).all(year, month, year, month, year, month, year, month, year, month, year, month);
+  FROM storage_locations l
+  LEFT JOIN month_bin_archives a ON a.location_id=l.id AND a.archive_year=? AND a.archive_month=?
+  ${trackFilter}
+  ORDER BY l.track_type, l.zone, l.shelf, l.folder`).all(...trackParams);
+  
   return rows.map(location => {
-    const isArchived = location.archive_table_status === 'Archived' || location.month_count >= 28;
+    const isArchived = location.archive_table_status === 'Archived' || location.month_count >= maxFilesPerMonth;
     return {
       id: location.id,
       zone: location.zone,
       shelf: location.shelf,
       folder: location.folder,
+      track_type: location.track_type || 'Inbound',
       max_capacity: location.max_capacity,
       year,
       month,
@@ -167,68 +209,83 @@ function listStorageLocations(yearInput, monthInput) {
         3: location.week3_count,
         4: location.week4_count,
       },
+      maxFilesPerWeek,
+      maxFilesPerMonth,
+      binCode: formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4'),
     };
   });
 }
 function allocateMonthSlot(locationId, excludeId = '', options = {}) {
   if (!locationId) throw new Error('Select a BIN before archiving this file');
-  if (!db.prepare('SELECT id FROM storage_locations WHERE id=?').get(locationId)) throw new Error('Selected BIN no longer exists');
+  const location = db.prepare('SELECT id, track_type FROM storage_locations WHERE id=?').get(locationId);
+  if (!location) throw new Error('Selected BIN no longer exists');
+  
   const now = new Date();
   const year = options.year ? Number(options.year) : now.getFullYear();
   const month = options.month ? Number(options.month) : (now.getMonth() + 1);
   if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new Error('Invalid archive year');
   if (!Number.isInteger(month) || month < 1 || month > 12) throw new Error('Invalid archive month');
+  
+  const maxFilesPerMonth = getMaxFilesPerMonth(); // 560
+  const maxFilesPerWeek = getMaxFilesPerWeek(); // 140
+  
   const rows = db.prepare(`SELECT id,archive_week,file_sequence,physical_status,arms_ref FROM records WHERE location_id=? AND archive_year=? AND archive_month=? AND id<>?`)
     .all(locationId, year, month, excludeId);
   const archiveRow = db.prepare('SELECT status FROM month_bin_archives WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId, year, month);
-  if (rows.length >= 28 || archiveRow?.status === 'Archived') {
-    throw new Error(`${monthLabel(year, month)} BIN is Archived (28 / 28 files) and sealed against new insertions.`);
+  if (rows.length >= maxFilesPerMonth || archiveRow?.status === 'Archived') {
+    const binCode = formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
+    throw new Error(`${binCode} is Archived (${maxFilesPerMonth} / ${maxFilesPerMonth} files) and sealed against new insertions.`);
   }
   const hasWeek = options.week !== undefined && options.week !== null && options.week !== '';
   if (hasWeek) {
     const week = Number(options.week);
     if (!Number.isInteger(week) || week < 1 || week > 4) throw new Error('Week folder must be between Week 1 and Week 4');
     const weekRows = rows.filter(row => row.archive_week === week);
-    if (weekRows.length >= 7) {
-      throw new Error(`Week ${week} in ${monthLabel(year, month)} is full (7 / 7 files). Maximum 7 files allowed per Week folder.`);
+    if (weekRows.length >= maxFilesPerWeek) {
+      const binCode = formatBinCode(location.track_type || 'Inbound', year, month, week);
+      throw new Error(`${binCode} is full (${maxFilesPerWeek} / ${maxFilesPerWeek} files). Maximum ${maxFilesPerWeek} files allowed per Week folder.`);
     }
     const used = new Set(weekRows.map(row => row.file_sequence));
     const hasSeq = options.sequence !== undefined && options.sequence !== null && options.sequence !== '';
     if (hasSeq) {
       const sequence = Number(options.sequence);
-      if (!Number.isInteger(sequence) || sequence < 1 || sequence > 7) throw new Error('File slot must be between 1 and 7');
+      if (!Number.isInteger(sequence) || sequence < 1 || sequence > maxFilesPerWeek) throw new Error(`File slot must be between 1 and ${maxFilesPerWeek}`);
       if (used.has(sequence)) {
         const occupant = weekRows.find(row => row.file_sequence === sequence);
         throw new Error(
           occupant?.physical_status === 'Borrowed'
-            ? `Slot ${String(sequence).padStart(2, '0')} in Week ${week} is locked by borrowed file ${occupant.arms_ref} and cannot be overwritten.`
-            : `Slot ${String(sequence).padStart(2, '0')} in Week ${week} is already occupied by ${occupant?.arms_ref || 'another file'}.`
+            ? `Slot ${String(sequence).padStart(3, '0')} in ${formatBinCode(location.track_type || 'Inbound', year, month, week)} is locked by borrowed file ${occupant.arms_ref} and cannot be overwritten.`
+            : `Slot ${String(sequence).padStart(3, '0')} in ${formatBinCode(location.track_type || 'Inbound', year, month, week)} is already occupied by ${occupant?.arms_ref || 'another file'}.`
         );
       }
       return { year, month, week, sequence };
     }
-    for (let sequence = 1; sequence <= 7; sequence++) {
+    for (let sequence = 1; sequence <= maxFilesPerWeek; sequence++) {
       if (!used.has(sequence)) return { year, month, week, sequence };
     }
-    throw new Error(`Week ${week} in ${monthLabel(year, month)} is full (7 / 7 files).`);
+    throw new Error(`Week ${week} in ${monthLabel(year, month)} is full (${maxFilesPerWeek} / ${maxFilesPerWeek} files).`);
   }
   for (let week = 1; week <= 4; week++) {
     const weekRows = rows.filter(row => row.archive_week === week);
-    if (weekRows.length >= 7) continue;
+    if (weekRows.length >= maxFilesPerWeek) continue;
     const used = new Set(weekRows.map(row => row.file_sequence));
-    for (let sequence = 1; sequence <= 7; sequence++) {
+    for (let sequence = 1; sequence <= maxFilesPerWeek; sequence++) {
       if (!used.has(sequence)) return { year, month, week, sequence };
     }
   }
-  throw new Error(`All four weeks in ${monthLabel(year, month)} BIN are full (28 / 28 files).`);
+  throw new Error(`All four weeks in ${monthLabel(year, month)} BIN are full (${maxFilesPerMonth} / ${maxFilesPerMonth} files).`);
 }
 function refreshMonthBinStatus(locationId, year, month, user = null) {
   if (!locationId || !year || !month) return;
+  const location = db.prepare('SELECT track_type FROM storage_locations WHERE id=?').get(locationId);
+  const maxFilesPerMonth = getMaxFilesPerMonth(); // 560
+  const maxFilesPerWeek = getMaxFilesPerWeek(); // 140
+  
   const rows = db.prepare('SELECT archive_week, COUNT(*) AS n FROM records WHERE location_id=? AND archive_year=? AND archive_month=? GROUP BY archive_week').all(locationId, year, month);
   const total = rows.reduce((sum, r) => sum + r.n, 0);
   const weekCounts = new Map(rows.map(r => [r.archive_week, r.n]));
-  const allFourWeeksFull = [1, 2, 3, 4].every(w => (weekCounts.get(w) || 0) >= 7);
-  const isArchived = total >= 28 || allFourWeeksFull;
+  const allFourWeeksFull = [1, 2, 3, 4].every(w => (weekCounts.get(w) || 0) >= maxFilesPerWeek);
+  const isArchived = total >= maxFilesPerMonth || allFourWeeksFull;
   const nextStatus = isArchived ? 'Archived' : 'Open';
   const prev = db.prepare('SELECT status FROM month_bin_archives WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId, year, month);
   db.prepare('UPDATE records SET month_bin_status=? WHERE location_id=? AND archive_year=? AND archive_month=?')
@@ -241,9 +298,9 @@ function refreshMonthBinStatus(locationId, year, month, user = null) {
       archived_at=CASE WHEN excluded.status='Archived' THEN COALESCE(month_bin_archives.archived_at, CURRENT_TIMESTAMP) ELSE NULL END`)
     .run(locationId, year, month, nextStatus, total, nextStatus);
   if (isArchived && prev?.status !== 'Archived' && user) {
-    const loc = db.prepare('SELECT zone,shelf,folder FROM storage_locations WHERE id=?').get(locationId);
-    const locText = loc ? `${loc.zone} / ${loc.shelf} / ${loc.folder}` : 'BIN';
-    addActivity(user, 'log_entry', 'Month BIN Auto-Archived', `${locText} · ${monthLabel(year, month)} reached 28/28 files and was automatically marked Archived.`, null, 'Archived');
+    const loc = db.prepare('SELECT zone,shelf,folder,track_type FROM storage_locations WHERE id=?').get(locationId);
+    const binCode = formatBinCode(loc?.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
+    addActivity(user, 'log_entry', 'Month BIN Auto-Archived', `${binCode} reached ${maxFilesPerMonth}/${maxFilesPerMonth} files and was automatically marked Archived.`, null, 'Archived');
   }
 }
 function generateArmsRef(transactionType) {
@@ -331,7 +388,7 @@ app.get('/api/session', (req,res,next) => sessionUser(req,res,() => {
   res.json({ user:req.user });
 }));
 app.get('/api/storage-locations', (req,res) => {
-  res.json(listStorageLocations(req.query.year, req.query.month));
+  res.json(listStorageLocations(req.query.year, req.query.month, req.query.trackType));
 });
 app.post(['/api/login','/api/auth/login'], (req,res) => {
   try {
@@ -385,7 +442,7 @@ app.get('/api/private/data', (req,res) => {
   const logEntries = db.prepare('SELECT e.*,u.full_name AS created_by_name FROM log_entries e JOIN users u ON u.id=e.created_by ORDER BY e.created_at DESC,e.rowid DESC').all().map(mapLogEntry);
   const activities = db.prepare('SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 100').all().map(mapActivity);
   const activeUsers = db.prepare('SELECT DISTINCT u.id,u.full_name,u.email,u.role,s.last_seen_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.expires_at>CURRENT_TIMESTAMP AND s.last_seen_at>=datetime(\'now\',\'-2 minutes\')').all().map(u=>({ userId:u.id,name:u.full_name,email:u.email,role:u.role,onlineAt:u.last_seen_at }));
-  const storageLocations = listStorageLocations();
+  const storageLocations = listStorageLocations(undefined, undefined, undefined);
   res.json({ user:req.user, records, requests, notifications, dailyLogs, logEntries, activities, activeUsers, storageLocations });
 });
 app.post('/api/private/heartbeat', (req,res)=>{ db.prepare('UPDATE sessions SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?').run(req.sessionId); res.json({ok:true}); });
@@ -454,7 +511,7 @@ app.post('/api/private/records/:id/physical-borrow', (req,res) => {
   const slotPos=formatSlotLabel(location,record.archive_year,record.archive_month,record.archive_week,record.file_sequence);
   db.transaction(()=>{
     db.prepare("UPDATE records SET physical_status='Borrowed',physical_staff_name=?,physical_borrowed_at=?,physical_returned_at=NULL,physical_borrow_notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(staffName,borrowedAt,notes,record.id);
-    addActivity(req.user,'borrow','Physical File Marked Borrowed',`${record.arms_ref} marked borrowed by ${staffName} (${slotPos} locked)${notes?` · Notes: ${notes}`:''}`,record.arms_ref,'Borrowed');
+    addActivity(req.user,'borrow','Physical File Marked Borrowed',`${record.arms_ref} marked borrowed by ${staffName} (${slotPos} locked)${notes?` Â· Notes: ${notes}`:''}`,record.arms_ref,'Borrowed');
   })();
   res.json(recordView(db.prepare(`${recordSelect} WHERE r.id=?`).get(record.id)));
 });
@@ -500,14 +557,16 @@ app.post('/api/private/log-entries', (req,res) => {
     const required = [
       ["Select Transaction", transactionType],
       ["DATE", input.date],
-      ["TO:", input.outboundTo],
-      ["PRO #:", input.proNumber],
-      ["TRUCKER:", input.trucker],
-      ["DRIVER:", input.driver],
-      ["PLATE #:", input.plateNumber],
-      ["DR #:", input.drInvNumber],
-      ["OUTBOUND #:", input.outboundNumber],
-      ["PO #:", input.po],
+      ["DESTINATION", input.destination],
+      ["SHIPPING LINE", input.shippingLine],
+      ["TRUCKER", input.trucker],
+      ["VAN/PLATE NUMBER", input.vanPlateNumber],
+      ["CY LOCATION", input.cyLocation],
+      ["TYPE (WV/CV)", input.vanType],
+      ["SEAL NUMBER", input.sealNumber],
+      ["FO NUMBER", input.foNumber],
+      ["ACTIVITY TYPE", input.activityType],
+      ["CARGO TYPE", input.cargoType],
     ];
     const missing = required.filter(([, value]) => !String(value ?? "").trim()).map(([label]) => label);
     if (missing.length) return res.status(400).json({ error: "Complete all required fields: " + missing.join(", ") });
@@ -543,7 +602,7 @@ app.post('/api/private/log-entries', (req,res) => {
         + "checked_by,verified_by,received_by,item_rows,"
         + "inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,"
         + "delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,created_by)"
-        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .run(id, uniqueCode, locationId, transactionType,
           String(input.materialNumber || "").trim(),
           String(input.materialDescription || "").trim(),
@@ -697,34 +756,203 @@ app.patch('/api/private/notifications/:id', (req,res) => {
   db.prepare('UPDATE notifications SET is_read=?,is_starred=? WHERE id=?').run(req.body.isRead===undefined?n.is_read:Number(Boolean(req.body.isRead)),req.body.isStarred===undefined?n.is_starred:Number(Boolean(req.body.isStarred)),n.id); res.json({ok:true});
 });
 app.delete('/api/private/notifications/:id', (req,res) => { db.prepare('DELETE FROM notifications WHERE id=?').run(req.params.id); res.json({ok:true}); });
-app.get('/api/private/storage-utilization', (_req,res) => {
-  const now=new Date(),year=now.getFullYear(),month=now.getMonth()+1;
-  const locations=db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,COUNT(r.id) AS occupied,
-    (SELECT COUNT(*) FROM records r2 WHERE r2.location_id=l.id AND r2.archive_year=? AND r2.archive_month=?) AS monthCount
-    FROM storage_locations l LEFT JOIN records r ON r.location_id=l.id GROUP BY l.id ORDER BY l.zone,l.shelf,l.folder`).all(year,month)
-    .map(loc=>({...loc,monthStatus:loc.monthCount>=28?'Archived':'Open'}));
-  const capacity=locations.reduce((sum,l)=>sum+l.max_capacity,0), occupied=locations.reduce((sum,l)=>sum+l.occupied,0);
-  const shelfMap=new Map();
-  for(const location of locations){const key=`${location.zone}\u0000${location.shelf}`;const shelf=shelfMap.get(key)||{zone:location.zone,shelf:location.shelf,capacity:0,occupied:0};shelf.capacity+=location.max_capacity;shelf.occupied+=location.occupied;shelfMap.set(key,shelf);}
-  const shelves=[...shelfMap.values()].map(shelf=>({...shelf,occupancy:shelf.capacity?Math.round(shelf.occupied/shelf.capacity*100):0,expansionAlert:shelf.capacity>0&&shelf.occupied/shelf.capacity>.85}));
-  const reviewCutoff=new Date(Date.now()+90*86400000).toISOString().slice(0,10);
-  const recommendations=db.prepare(`${recordSelect} WHERE r.retention_status IN ('Near Expiry','Disposal Due','Semi-Active') OR (r.retention_date<>'' AND r.retention_date<=?) OR r.id IN (SELECT id FROM records ORDER BY gr_date ASC LIMIT 10) ORDER BY r.retention_date ASC,r.gr_date ASC`).all(reviewCutoff).map(row=>({...recordView(row),recommendationReason:['Near Expiry','Disposal Due','Semi-Active'].includes(row.retention_status)?row.retention_status:(row.retention_date&&row.retention_date<=reviewCutoff?`Retention due by ${row.retention_date}`:'Oldest records for review')}));
-  res.json({locations,shelves,totalCapacity:capacity,occupied,occupancy:capacity?Math.round(occupied/capacity*100):0,expansionAlert:capacity>0&&occupied/capacity>.85,recommendations});
+app.get('/api/private/storage-utilization', (req,res) => {
+  const now=new Date();
+  const year=Number(req.query.year) || now.getFullYear();
+  const month=Number(req.query.month) || (now.getMonth()+1);
+  const trackType=req.query.trackType || ''; // 'Inbound' | 'Outbound' | ''
+  const transactionType=req.query.transactionType || ''; // Transaction type filter
+  
+  const maxFilesPerMonth=getMaxFilesPerMonth(); // 560
+  const maxFilesPerWeek=getMaxFilesPerWeek(); // 140
+  const maxFilesPerYear=getMaxFilesPerYear(); // 6720
+  
+  // Filter by track_type if provided
+  const trackFilter=trackType ? ' AND l.track_type = ?' : '';
+  const trackParams=trackType ? [year, month, year, month, year, month, year, month, year, month, year, month, trackType] : [year, month, year, month, year, month, year, month, year, month, year, month];
+  
+  // Get storage locations with BIN info for the selected track
+  const locations=db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,l.track_type,
+    COALESCE(a.status,'Open') AS archive_table_status,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=?) AS month_count,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=1) AS week1_count,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=2) AS week2_count,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=3) AS week3_count,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=4) AS week4_count
+  FROM storage_locations l
+  LEFT JOIN month_bin_archives a ON a.location_id=l.id AND a.archive_year=? AND a.archive_month=?
+  ${trackFilter}
+  ORDER BY l.track_type, l.zone, l.shelf, l.folder`).all(...trackParams)
+    .map(location => {
+      const isArchived = location.archive_table_status === 'Archived' || location.month_count >= maxFilesPerMonth;
+      const track_type = location.track_type || 'Inbound';
+      const monthNum = String(month).padStart(2, '0');
+      const binPrefix = track_type === 'Outbound' ? 'OUT' : 'INB';
+      const binCode = `${binPrefix}27${monthNum}W1-W4`;
+      return {
+        id: location.id,
+        zone: location.zone,
+        shelf: location.shelf,
+        folder: location.folder,
+        track_type,
+        max_capacity: location.max_capacity,
+        year,
+        month,
+        monthCount: location.month_count,
+        monthStatus: isArchived ? 'Archived' : 'Open',
+        available: !isArchived,
+        weekCounts: {
+          1: location.week1_count,
+          2: location.week2_count,
+          3: location.week3_count,
+          4: location.week4_count,
+        },
+        maxFilesPerWeek,
+        maxFilesPerMonth,
+        binCode,
+      };
+    });
+  
+  // Also get occupied counts including borrowed files
+  const locationIds = locations.map(l => l.id);
+  let occupiedMap = new Map();
+  if (locationIds.length > 0) {
+    const placeholders = locationIds.map(() => '?').join(',');
+    const occupiedRows = db.prepare(`SELECT location_id, COUNT(*) as occupied 
+      FROM records 
+      WHERE location_id IN (${placeholders}) 
+      AND (physical_status IS NULL OR physical_status = 'Stored')
+      GROUP BY location_id`).all(...locationIds);
+    occupiedRows.forEach(row => occupiedMap.set(row.location_id, row.occupied));
+  }
+  
+  // Add occupied count and remaining
+  const locationsWithOccupied = locations.map(loc => ({
+    ...loc,
+    occupied: occupiedMap.get(loc.id) || 0,
+    remaining: Math.max(0, loc.max_capacity - (occupiedMap.get(loc.id) || 0)),
+    occupancyPercent: loc.max_capacity > 0 ? Math.round(((occupiedMap.get(loc.id) || 0) / loc.max_capacity) * 100) : 0,
+    status: (occupiedMap.get(loc.id) || 0) >= loc.max_capacity ? 'Full' : 
+            (occupiedMap.get(loc.id) || 0) > 0 ? 'Partial' : 'Empty'
+  }));
+  
+  // Calculate shelf aggregates
+  const shelfMap = new Map();
+  for (const location of locationsWithOccupied) {
+    const key = `${location.track_type}\u0000${location.zone}\u0000${location.shelf}`;
+    const shelf = shelfMap.get(key) || { track_type: location.track_type, zone: location.zone, shelf: location.shelf, capacity: 0, occupied: 0 };
+    shelf.capacity += location.max_capacity;
+    shelf.occupied += location.occupied;
+    shelfMap.set(key, shelf);
+  }
+  const shelves = [...shelfMap.values()].map(shelf => ({
+    ...shelf,
+    occupancy: shelf.capacity ? Math.round(shelf.occupied / shelf.capacity * 100) : 0,
+    expansionAlert: shelf.capacity > 0 && shelf.occupied / shelf.capacity > 0.85
+  }));
+  
+  // Overall totals
+  const totalCapacity = locationsWithOccupied.reduce((sum, l) => sum + l.max_capacity, 0);
+  const totalOccupied = locationsWithOccupied.reduce((sum, l) => sum + l.occupied, 0);
+  const totalOccupancy = totalCapacity ? Math.round(totalOccupied / totalCapacity * 100) : 0;
+  const expansionAlert = totalCapacity > 0 && totalOccupied / totalCapacity > 0.85;
+  
+  // Track-level summary (Inbound vs Outbound)
+  const trackSummary = ['Inbound', 'Outbound'].map(t => {
+    const trackLocations = locationsWithOccupied.filter(l => l.track_type === t);
+    const trackCapacity = trackLocations.reduce((sum, l) => sum + l.max_capacity, 0);
+    const trackOccupied = trackLocations.reduce((sum, l) => sum + l.occupied, 0);
+    const maxPerMonth = getMaxFilesPerMonth();
+    const maxPerYear = getMaxFilesPerYear();
+    return {
+      trackType: t,
+      capacity: trackCapacity,
+      occupied: trackOccupied,
+      remaining: trackCapacity - trackOccupied,
+      occupancyPercent: trackCapacity ? Math.round(trackOccupied / trackCapacity * 100) : 0,
+      maxPerWeek: getMaxFilesPerWeek(),
+      maxPerMonth: maxPerMonth,
+      maxPerYear: maxPerYear,
+      binsConfigured: trackLocations.length,
+      binFormat: t === 'Outbound' ? 'OUT27MMW1-W4' : 'INB27MMW1-W4'
+    };
+  });
+  
+  // Retention reduction recommendations with proper location info
+  const reviewCutoff = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+  
+  // Get file records for recommendations with full location details including track_type
+  let recQuery = `SELECT r.*, l.id AS storage_location_id, l.zone, l.shelf, l.folder, l.track_type
+    FROM records r LEFT JOIN storage_locations l ON l.id=r.location_id
+    WHERE (r.retention_status IN ('Near Expiry','Disposal Due','Semi-Active') OR (r.retention_date<>'' AND r.retention_date<=?) OR r.id IN (SELECT id FROM records ORDER BY gr_date ASC LIMIT 10))`;
+  const recParams = [reviewCutoff];
+  
+  // Apply transaction type filter if provided
+  if (transactionType) {
+    recQuery += ` AND r.transaction_type = ?`;
+    recParams.push(transactionType);
+  }
+  
+  recQuery += ` ORDER BY r.retention_date ASC, r.gr_date ASC`;
+  
+  const recommendations = db.prepare(recQuery).all(...recParams).map(row => {
+    const view = recordView(row);
+    // Add track_type to location if available
+    if (row.track_type) {
+      view.location = { ...view.location, trackType: row.track_type };
+    }
+    let locationDisplay = 'UNASSIGNED BIN';
+    if (view.location && view.location.code) {
+      locationDisplay = view.location.code;
+    } else if (view.location && view.location.zone && view.location.shelf && view.location.folder) {
+      locationDisplay = `${view.location.zone} / ${view.location.shelf} / ${view.location.folder}`;
+    }
+    return {
+      ...view,
+      locationDisplay,
+      recommendationReason: ['Near Expiry','Disposal Due','Semi-Active'].includes(row.retention_status)
+        ? row.retention_status
+        : (row.retention_date && row.retention_date <= reviewCutoff
+            ? `Retention due by ${row.retention_date}`
+            : 'Oldest records for review')
+    };
+  });
+  
+  res.json({
+    locations: locationsWithOccupied,
+    shelves,
+    trackSummary,
+    totalCapacity,
+    occupied: totalOccupied,
+    occupancy: totalOccupancy,
+    expansionAlert,
+    recommendations,
+    maxFilesPerWeek: getMaxFilesPerWeek(),
+    maxFilesPerMonth: getMaxFilesPerMonth(),
+    maxFilesPerYear: getMaxFilesPerYear(),
+    currentYear: year,
+    currentMonth: month
+  });
 });
 app.post('/api/private/storage-locations', managementOnly, (req,res) => {
   try {
-    const { zone,shelf,folder,maxCapacity }=req.body||{};
-    const id=upsertLocation({zone,shelf,folder},maxCapacity,true);
-    res.status(201).json({id,zone,shelf,folder,max_capacity:Math.max(1,Number(maxCapacity)||DEFAULT_FOLDER_CAPACITY)});
+    const { zone,shelf,folder,maxCapacity,track_type }=req.body||{};
+    const id=upsertLocation({zone,shelf,folder,track_type:track_type||'Inbound'},maxCapacity,true);
+    res.status(201).json({id,zone,shelf,folder,track_type:track_type||'Inbound',max_capacity:Math.max(1,Number(maxCapacity)||DEFAULT_FOLDER_CAPACITY)});
   } catch(error) { res.status(400).json({error:error.message}); }
 });
 app.get('/api/private/encoding-compliance', (_req,res) => {
   const rows=db.prepare(`SELECT encoder,substr(created_at,1,10) AS day,COUNT(*) AS entries FROM records GROUP BY encoder,day ORDER BY day DESC,encoder`).all(); res.json(rows);
+});
+app.get('/api/private/transaction-types', (_req,res) => {
+  const types=db.prepare(`SELECT DISTINCT transaction_type FROM records WHERE transaction_type IS NOT NULL AND transaction_type <> '' ORDER BY transaction_type`).all(); res.json(types.map(t=>t.transaction_type));
 });
 app.get('/api/private/users', managementOnly, (_req,res) => res.json(db.prepare('SELECT id,username,email,full_name as name,role,role_title as roleTitle,department FROM users ORDER BY role,username').all()));
 app.use('/api', (_req,res)=>res.status(404).json({error:'API route not found'}));
 app.use(express.static(path.join(root,'dist'), { index:false, fallthrough:true, setHeaders(res){res.setHeader('Cache-Control','no-store');} }));
 app.get(/.*/, (req,res) => req.path.startsWith('/api/') ? res.status(404).end() : res.sendFile(path.join(root,'dist','index.html')));
 app.listen(PORT,'0.0.0.0',()=>console.log(`ARMS on-prem portal listening on http://0.0.0.0:${PORT}`));
+
+
 
 

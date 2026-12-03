@@ -70,6 +70,7 @@ export interface FileRecord {
     shelf: string;
     folder: string;
     code: string;
+    trackType?: 'Inbound' | 'Outbound';
   };
   retentionDate: string;
   retentionStatus: RetentionStatus;
@@ -180,21 +181,38 @@ export interface LogEntry {
   status: 'Pre-Print' | 'Archived';
   createdBy: string;
   createdAt: string;
-  // Outbound-specific fields
+  // Outbound-specific fields (ADSIA Activity Report ALI-LFS-OPS-25-008 REV 00)
+  destination?: string;           // DESTINATION
+  shippingLine?: string;          // SHIPPING LINE
+  trucker?: string;               // TRUCKER
+  vanPlateNumber?: string;        // VAN/PLATE NUMBER
+  cyLocation?: string;            // CY LOCATION
+  vanType?: 'WV' | 'CV';          // TYPE (WV/CV)
+  sealNumber?: string;            // SEAL NUMBER
+  foNumber?: string;              // FO NUMBER
+  activityType?: 'STRIPPING/UNLOADING' | 'PUTAWAY' | 'ISSUANCE' | 'DISPATCH';  // Activity radio group
+  cargoType?: string;             // CARGO TYPE dropdown
+  preparedBy?: string;            // PREPARED BY
+  checkedBy?: string;             // CHECKED BY
+  approvedBy?: string;            // APPROVED BY
+  verifiedBy?: string;            // VERIFIED BY
+  receivedBy?: string;            // RECEIVED BY
+  // Checklist fields
+  vanTruckBefore?: 'OK' | 'NOT OK' | '';
+  vanTruckAfter?: 'OK' | 'NOT OK' | '';
+  materialConditionCheck?: 'OK' | 'NOT OK' | '';
+  palletTruckCondition?: 'OK' | 'NOT OK' | '';
+  // Corrective action/remarks
+  correctiveAction?: string;
+  // Legacy fields (keeping for backward compatibility)
   outboundTo?: string;
-  trucker?: string;
   driver?: string;
   helper?: string;
   siNumber?: string;
-  sealNumber?: string;
   outboundNumber?: string;
   typeOfMovement?: string;
   startingTime?: string;
   timeFinished?: string;
-  cargoType?: string;
-  checkedBy?: string;
-  verifiedBy?: string;
-  receivedBy?: string;
   itemRows?: any[];
 }
 
@@ -225,6 +243,9 @@ export interface StorageLocationOption {
   monthStatus: 'Open' | 'Archived';
   available: boolean;
   weekCounts?: Record<number, number>;
+  track_type?: 'Inbound' | 'Outbound';
+  maxFilesPerWeek?: number;
+  maxFilesPerMonth?: number;
 }
 
 export interface LogEntryCompletionInput {
@@ -243,6 +264,43 @@ export interface LogEntryCompletionInput {
   batchDetails: { left: LogEntryBatchRow[]; right: LogEntryBatchRow[] };
   breakdown: { left: LogEntryBreakdown; right: LogEntryBreakdown };
   remarks: string;
+  // Outbound fields (ADSIA Activity Report ALI-LFS-OPS-25-008 REV 00)
+  destination?: string;           // DESTINATION
+  shippingLine?: string;          // SHIPPING LINE
+  date?: string;                  // DATE
+  trucker?: string;               // TRUCKER
+  vanPlateNumber?: string;        // VAN/PLATE NUMBER
+  cyLocation?: string;            // CY LOCATION
+  vanType?: 'WV' | 'CV';          // TYPE (WV/CV)
+  sealNumber?: string;            // SEAL NUMBER
+  foNumber?: string;              // FO NUMBER
+  activityType?: 'STRIPPING/UNLOADING' | 'PUTAWAY' | 'ISSUANCE' | 'DISPATCH';  // Activity radio
+  cargoType?: string;             // CARGO TYPE dropdown
+  preparedBy?: string;            // PREPARED BY
+  checkedBy?: string;             // CHECKED BY
+  approvedBy?: string;            // APPROVED BY
+  verifiedBy?: string;            // VERIFIED BY
+  receivedBy?: string;            // RECEIVED BY
+  // Checklist fields
+  vanTruckBefore?: 'OK' | 'NOT OK' | '';
+  vanTruckAfter?: 'OK' | 'NOT OK' | '';
+  materialConditionCheck?: 'OK' | 'NOT OK' | '';
+  palletTruckCondition?: 'OK' | 'NOT OK' | '';
+  // Corrective action/remarks
+  correctiveAction?: string;
+  // Legacy fields (keeping for backward compatibility)
+  outboundTo?: string;
+  proNumber?: string;
+  driver?: string;
+  helper?: string;
+  plateNumber?: string;
+  drInvNumber?: string;
+  siNumber?: string;
+  outboundNumber?: string;
+  po?: string;
+  typeOfMovement?: string;
+  startingTime?: string;
+  timeFinished?: string;
 }
 
 export type LogEntryCreateInput = Pick<LogEntry,

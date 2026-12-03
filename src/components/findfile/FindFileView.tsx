@@ -30,18 +30,37 @@ import {
 interface MonthBinFolder {
   key: string;
   locationId: string;
+  trackType: 'Inbound' | 'Outbound';
   year: number;
   month: number;
   monthYearLabel: string;
   binLabel: string;
+  binCode: string; // e.g., INB2701W1-W4
   allFiles: FileRecord[];
   matchedFiles: FileRecord[];
   isArchived: boolean;
   borrowedCount: number;
+  maxFilesPerWeek: number;
+  maxFilesPerMonth: number;
 }
 
 const formatMonthYear = (year: number, month: number) =>
   new Date(year, month - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+
+const formatBinCode = (trackType: 'Inbound' | 'Outbound', year: number, month: number, week: number) => {
+  const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
+  const yearStr = String(year).slice(-2);
+  const monthStr = String(month).padStart(2, '0');
+  const weekStr = String(week);
+  return `${prefix}${yearStr}${monthStr}W${weekStr}`;
+};
+
+const formatBinCodeRange = (trackType: 'Inbound' | 'Outbound', year: number, month: number) => {
+  const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
+  const yearStr = String(year).slice(-2);
+  const monthStr = String(month).padStart(2, '0');
+  return `${prefix}${yearStr}${monthStr}W1-W4`;
+};
 
 const formatTimestamp = (value?: string) => {
   if (!value) return '';
@@ -77,6 +96,7 @@ export const FindFileView: React.FC = () => {
   const [filterType, setFilterType] = useState('ALL');
   const [filterStatus, setFilterStatus] = useState<'ALL' | RecordStatus | 'Stored'>('ALL');
   const [filterBin, setFilterBin] = useState('');
+  const [filterTrackType, setFilterTrackType] = useState<'ALL' | 'Inbound' | 'Outbound'>('ALL');
   const [filterRetention, setFilterRetention] = useState('ALL');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -108,6 +128,7 @@ export const FindFileView: React.FC = () => {
     appliedSearch ||
     filterType !== 'ALL' ||
     filterStatus !== 'ALL' ||
+    filterTrackType !== 'ALL' ||
     filterRetention !== 'ALL' ||
     fromDate ||
     toDate
@@ -167,20 +188,26 @@ export const FindFileView: React.FC = () => {
     // Include all configured BINs for the current month so empty BINs are also navigable
     for (const loc of storageLocations) {
       if (filterBin && loc.id !== filterBin) continue;
+      if (filterTrackType !== 'ALL' && loc.track_type !== filterTrackType) continue;
       const year = loc.year || curYear;
       const month = loc.month || curMonth;
       const key = `${loc.id}:${year}:${month}`;
+      const trackType = (loc.track_type as 'Inbound' | 'Outbound') || 'Inbound';
       map.set(key, {
         key,
         locationId: loc.id,
+        trackType,
         year,
         month,
         monthYearLabel: formatMonthYear(year, month),
         binLabel: `${loc.zone} / ${loc.shelf} / ${loc.folder}`,
+        binCode: formatBinCodeRange(trackType, year, month),
         allFiles: [],
         matchedFiles: [],
-        isArchived: loc.monthStatus === 'Archived' || loc.monthCount >= 28,
+        isArchived: loc.monthStatus === 'Archived' || loc.monthCount >= (loc.maxFilesPerMonth || 560),
         borrowedCount: 0,
+        maxFilesPerWeek: loc.maxFilesPerWeek || 140,
+        maxFilesPerMonth: loc.maxFilesPerMonth || 560,
       });
     }
 
@@ -188,6 +215,7 @@ export const FindFileView: React.FC = () => {
     for (const file of files) {
       const locationId = file.location.id || 'unassigned';
       if (filterBin && locationId !== filterBin) continue;
+      if (filterTrackType !== 'ALL' && file.location.trackType !== filterTrackType) continue;
       const parsedDate = file.createdAt ? new Date(file.createdAt.replace(' ', 'T') + (file.createdAt.includes('Z') ? '' : 'Z')) : now;
       const fallbackDate = Number.isNaN(parsedDate.getTime()) ? now : parsedDate;
       const year = file.archiveYear || fallbackDate.getFullYear();
@@ -195,20 +223,25 @@ export const FindFileView: React.FC = () => {
       const key = `${locationId}:${year}:${month}`;
       let folder = map.get(key);
       if (!folder) {
+        const trackType = (file.location.trackType as 'Inbound' | 'Outbound') || 'Inbound';
         const binLabel = file.location.folder
           ? `${file.location.zone} / ${file.location.shelf} / ${file.location.folder}`
           : file.location.code || 'Unassigned BIN';
         folder = {
           key,
           locationId,
+          trackType,
           year,
           month,
           monthYearLabel: formatMonthYear(year, month),
           binLabel,
+          binCode: formatBinCodeRange(trackType, year, month),
           allFiles: [],
           matchedFiles: [],
           isArchived: false,
           borrowedCount: 0,
+          maxFilesPerWeek: 140,
+          maxFilesPerMonth: 560,
         };
         map.set(key, folder);
       }
@@ -225,9 +258,9 @@ export const FindFileView: React.FC = () => {
     for (const folder of map.values()) {
       folder.matchedFiles = folder.allFiles.filter(f => matchedIds.has(f.id));
       const allFourFull = [1, 2, 3, 4].every(
-        w => folder.allFiles.filter(f => (f.archiveWeek || 1) === w).length >= 7
+        w => folder.allFiles.filter(f => (f.archiveWeek || 1) === w).length >= folder.maxFilesPerWeek
       );
-      if (folder.allFiles.length >= 28 || allFourFull) {
+      if (folder.allFiles.length >= folder.maxFilesPerMonth || allFourFull) {
         folder.isArchived = true;
       }
     }
@@ -237,7 +270,9 @@ export const FindFileView: React.FC = () => {
       list = list.filter(folder => folder.matchedFiles.length > 0);
     }
 
+    // Sort: Inbound first, then Outbound; then by year desc, month desc, binLabel
     return list.sort((a, b) =>
+      (a.trackType === 'Outbound' ? 1 : 0) - (b.trackType === 'Outbound' ? 1 : 0) ||
       b.year - a.year ||
       b.month - a.month ||
       a.binLabel.localeCompare(b.binLabel)
@@ -252,6 +287,7 @@ export const FindFileView: React.FC = () => {
   // Build Level 2 Week 1..4 summary for selected Month Year BIN
   const weekFolders = useMemo(() => {
     if (!activeMonthFolder) return [];
+    const maxFilesPerWeek = activeMonthFolder.maxFilesPerWeek || 140;
     return [1, 2, 3, 4].map(week => {
       const weekAll = activeMonthFolder.allFiles
         .filter(f => (f.archiveWeek || 1) === week)
@@ -260,13 +296,14 @@ export const FindFileView: React.FC = () => {
         .filter(f => (f.archiveWeek || 1) === week)
         .sort(sortByUniqueCode);
       const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
+      const binCode = formatBinCode(activeMonthFolder.trackType, activeMonthFolder.year, activeMonthFolder.month, week);
       return {
         week,
-        label: `Week ${week}`,
+        label: binCode, // Use the new format like INB2701W1
         allFiles: weekAll,
         matchedFiles: weekMatched,
         count: weekAll.length,
-        isFull: weekAll.length >= 7,
+        isFull: weekAll.length >= maxFilesPerWeek,
         borrowedCount: borrowedInWeek,
       };
     });
@@ -277,13 +314,14 @@ export const FindFileView: React.FC = () => {
     [weekFolders, selectedWeek]
   );
 
-  // Build 7 slots for Level 3, ordered sequentially by YYMMWWNN Unique Code / slot
+  // Build 140 slots for Level 3 (maxFilesPerWeek), ordered sequentially by fileSequence
   const weekSlots = useMemo(() => {
     if (!activeWeekFolder) return [];
+    const maxFilesPerWeek = activeMonthFolder?.maxFilesPerWeek || 140;
     const sourceFiles = hasActiveFilter ? activeWeekFolder.matchedFiles : activeWeekFolder.allFiles;
     const orderedFiles = [...sourceFiles].sort(sortByUniqueCode);
 
-    // Map occupied files to slots 1..7 if no active filter; if filtered, show matching ordered files
+    // Map occupied files to slots 1..maxFilesPerWeek if no active filter; if filtered, show matching ordered files
     if (hasActiveFilter) {
       return orderedFiles.map(file => ({
         slotNumber: file.fileSequence || 1,
@@ -295,14 +333,14 @@ export const FindFileView: React.FC = () => {
     const unslotted: FileRecord[] = [];
     for (const file of orderedFiles) {
       const seq = file.fileSequence;
-      if (seq && seq >= 1 && seq <= 7 && !slotMap.has(seq)) {
+      if (seq && seq >= 1 && seq <= maxFilesPerWeek && !slotMap.has(seq)) {
         slotMap.set(seq, file);
       } else {
         unslotted.push(file);
       }
     }
     for (const file of unslotted) {
-      for (let s = 1; s <= 7; s++) {
+      for (let s = 1; s <= maxFilesPerWeek; s++) {
         if (!slotMap.has(s)) {
           slotMap.set(s, file);
           break;
@@ -310,14 +348,14 @@ export const FindFileView: React.FC = () => {
       }
     }
 
-    return Array.from({ length: 7 }, (_, index) => {
+    return Array.from({ length: maxFilesPerWeek }, (_, index) => {
       const slotNumber = index + 1;
       return {
         slotNumber,
         file: slotMap.get(slotNumber) || null,
       };
     });
-  }, [activeWeekFolder, hasActiveFilter]);
+  }, [activeWeekFolder, activeMonthFolder, hasActiveFilter]);
 
   const handleQuickReturn = async (e: React.MouseEvent, file: FileRecord) => {
     e.stopPropagation();
@@ -488,6 +526,16 @@ export const FindFileView: React.FC = () => {
           </select>
 
           <select
+            value={filterTrackType}
+            onChange={e => setFilterTrackType(e.target.value as 'ALL' | 'Inbound' | 'Outbound')}
+            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#0A5C1D]"
+          >
+            <option value="ALL">All Tracks</option>
+            <option value="Inbound">Inbound Track</option>
+            <option value="Outbound">Outbound Track</option>
+          </select>
+
+          <select
             value={filterStatus}
             onChange={e => setFilterStatus(e.target.value as 'ALL' | RecordStatus | 'Stored')}
             className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#0A5C1D]"
@@ -593,7 +641,8 @@ export const FindFileView: React.FC = () => {
             {monthFolders.length > 0 ? (
               monthFolders.map(folder => {
                 const count = folder.allFiles.length;
-                const pct = Math.min(100, Math.round((count / 28) * 100));
+                const maxFiles = folder.maxFilesPerMonth || 560;
+                const pct = Math.min(100, Math.round((count / maxFiles) * 100));
                 return (
                   <button
                     key={folder.key}
@@ -628,12 +677,12 @@ export const FindFileView: React.FC = () => {
                           className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                             folder.isArchived
                               ? 'bg-blue-600 text-white'
-                              : count >= 24
+                              : count >= (folder.maxFilesPerMonth || 560) * 0.85
                               ? 'bg-amber-100 text-amber-800'
                               : 'bg-slate-100 text-slate-700'
                           }`}
                         >
-                          {count} / 28 files
+                          {count} / {folder.maxFilesPerMonth || 560} files
                         </span>
                         {folder.isArchived ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-blue-800">
@@ -667,7 +716,7 @@ export const FindFileView: React.FC = () => {
                         />
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>4 Weeks · Max 7 / week</span>
+                        <span>{folder.binCode} · 4 Weeks · Max {folder.maxFilesPerWeek} / week</span>
                         {folder.borrowedCount > 0 && (
                           <span className="font-bold text-rose-600">
                             {folder.borrowedCount} Borrowed
@@ -732,7 +781,7 @@ export const FindFileView: React.FC = () => {
                           </td>
                           <td className="px-4 py-3">
                             <div className="font-semibold text-slate-800">
-                              {formatMonthYear(yr, mo)} → Week {file.archiveWeek || 1} → Slot {String(file.fileSequence || 1).padStart(2, '0')}
+                              {file.location.trackType ? formatBinCode(file.location.trackType, yr, mo, file.archiveWeek || 1) : formatMonthYear(yr, mo)} → Slot {String(file.fileSequence || 1).padStart(3, '0')}
                             </div>
                             <div className="text-[11px] text-slate-500">
                               {file.location.zone ? `${file.location.zone} / ${file.location.shelf} / ${file.location.folder}` : file.location.code || 'Unassigned BIN'}
@@ -803,10 +852,10 @@ export const FindFileView: React.FC = () => {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-heading text-2xl font-black uppercase tracking-wide">
-                  {activeMonthFolder.monthYearLabel}
+                  {activeMonthFolder.monthYearLabel} · {activeMonthFolder.binCode}
                 </h3>
                 <span className="rounded-full bg-white px-3 py-0.5 text-xs font-bold text-slate-700 border border-slate-200">
-                  {activeMonthFolder.allFiles.length} / 28 files
+                  {activeMonthFolder.allFiles.length} / {activeMonthFolder.maxFilesPerMonth || 560} files
                 </span>
                 {activeMonthFolder.isArchived && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-0.5 text-xs font-bold uppercase text-white">
@@ -818,8 +867,8 @@ export const FindFileView: React.FC = () => {
               <p className="mt-1 text-xs text-slate-600">
                 BIN Location: <strong>{activeMonthFolder.binLabel}</strong>
                 {activeMonthFolder.isArchived
-                  ? ' — All 4 weeks are full (28/28). Sealed against new insertions; all records remain viewable, searchable, and printable.'
-                  : ' — Select a Week sub-folder (Week 1 to Week 4) to inspect its 7 physical file slots.'}
+                  ? ` — All 4 weeks are full (${activeMonthFolder.maxFilesPerMonth || 560}/${activeMonthFolder.maxFilesPerMonth || 560}). Sealed against new insertions; all records remain viewable, searchable, and printable.`
+                  : ` — Select a Week sub-folder to inspect its ${activeMonthFolder.maxFilesPerWeek || 140} physical file slots.`}
               </p>
             </div>
           </div>
@@ -850,7 +899,7 @@ export const FindFileView: React.FC = () => {
                         week.isFull ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {week.count} / 7 files
+                      {week.count} / {activeMonthFolder.maxFilesPerWeek || 140} files
                     </span>
                     {week.isFull && (
                       <span className="text-[10px] font-bold uppercase text-rose-700">
@@ -866,12 +915,12 @@ export const FindFileView: React.FC = () => {
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
                     {week.count === 0
-                      ? '0 of 7 slots occupied'
-                      : `${week.count} occupied · ${7 - week.count} open slot${7 - week.count === 1 ? '' : 's'}`}
+                      ? `0 of ${activeMonthFolder.maxFilesPerWeek || 140} slots occupied`
+                      : `${week.count} occupied · ${(activeMonthFolder.maxFilesPerWeek || 140) - week.count} open slot${(activeMonthFolder.maxFilesPerWeek || 140) - week.count === 1 ? '' : 's'}`}
                   </p>
                 </div>
 
-                {/* Visual 7-slot occupancy strip */}
+                {/* Visual occupancy strip - show first 7 slots as sample */}
                 <div className="mt-4 grid grid-cols-7 gap-1.5">
                   {Array.from({ length: 7 }, (_, idx) => {
                     const slotNum = idx + 1;
@@ -903,7 +952,7 @@ export const FindFileView: React.FC = () => {
         </div>
       )}
 
-      {/* LEVEL 3: INSIDE WEEK FOLDER — STRICTLY MAX 7 FILE SLOTS */}
+      {/* LEVEL 3: INSIDE WEEK FOLDER — STRICTLY MAX 140 FILE SLOTS PER WEEK */}
       {activeMonthFolder && activeWeekFolder && (
         <div className="space-y-4">
           <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -919,7 +968,7 @@ export const FindFileView: React.FC = () => {
                       : 'bg-emerald-100 text-emerald-800'
                   }`}
                 >
-                  {activeWeekFolder.count} / 7 files
+                  {activeWeekFolder.count} / {activeMonthFolder.maxFilesPerWeek || 140} files
                 </span>
                 {activeMonthFolder.isArchived && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-bold uppercase text-blue-800">
@@ -929,7 +978,7 @@ export const FindFileView: React.FC = () => {
                 )}
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                BIN: <strong>{activeMonthFolder.binLabel}</strong> · Ordered sequentially by YYMMWWNN Unique Code (strictly max 7 slots per week)
+                BIN: <strong>{activeMonthFolder.binLabel}</strong> · Ordered sequentially by Unique Code (strictly max {activeMonthFolder.maxFilesPerWeek || 140} slots per week)
               </p>
             </div>
           </div>
@@ -939,8 +988,8 @@ export const FindFileView: React.FC = () => {
               <ShieldAlert className="h-4 w-4 shrink-0 text-amber-700" />
               <span>
                 {activeMonthFolder.isArchived
-                  ? `This Month Year BIN (${activeMonthFolder.monthYearLabel}) is Archived at 28 / 28 files and sealed against new insertions.`
-                  : `${activeWeekFolder.label} has reached its hard limit of 7 / 7 files. Additional files are blocked from entering this week folder.`}
+                  ? `This Month Year BIN (${activeMonthFolder.monthYearLabel}) is Archived at ${activeMonthFolder.maxFilesPerMonth || 560} / ${activeMonthFolder.maxFilesPerMonth || 560} files and sealed against new insertions.`
+                  : `${activeWeekFolder.label} has reached its hard limit of ${activeMonthFolder.maxFilesPerWeek || 140} / ${activeMonthFolder.maxFilesPerWeek || 140} files. Additional files are blocked from entering this week folder.`}
               </span>
             </div>
           )}
@@ -965,7 +1014,7 @@ export const FindFileView: React.FC = () => {
                       return (
                         <tr key={`empty-slot-${slotNumber}`} className="bg-slate-50/50 text-slate-400">
                           <td className="px-4 py-3 font-mono font-bold">
-                            Slot {String(slotNumber).padStart(2, '0')}
+                            Slot {String(slotNumber).padStart(3, '0')}
                           </td>
                           <td colSpan={5} className="px-4 py-3 italic">
                             {activeMonthFolder.isArchived
@@ -989,7 +1038,7 @@ export const FindFileView: React.FC = () => {
                         }`}
                       >
                         <td className="px-4 py-3 font-mono font-bold text-slate-700">
-                          Slot {String(file.fileSequence || slotNumber).padStart(2, '0')}
+                          Slot {String(file.fileSequence || slotNumber).padStart(3, '0')}
                         </td>
 
                         <td className="px-4 py-3">
