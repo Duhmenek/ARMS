@@ -1,1 +1,1 @@
-﻿test content
+import React from 'react';

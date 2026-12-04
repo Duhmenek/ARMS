@@ -13,7 +13,7 @@ const ACTIVITY_TYPES = ["STRIPPING/UNLOADING", "PUTAWAY", "ISSUANCE", "DISPATCH"
 const VAN_TYPES = ["WV", "CV"] as const;
 
 export const LogBookView: React.FC = () => {
-  const { logEntries, createLogEntry, deleteLogEntry } = useApp();
+  const { logEntries, createLogEntry, deleteLogEntry, archiveLogEntry } = useApp();
 
   const [transactionType, setTransactionType] = useState<TransactionType>("Inbound");
   const [date, setDate] = useState(today());
@@ -555,7 +555,7 @@ export const LogBookView: React.FC = () => {
         entry={selectedEntry}
         onClose={() => setSelectedEntry(null)}
         onSaveArchive={async (id, completion) => {
-          const saved = await useApp().archiveLogEntry(id, completion);
+          const saved = await archiveLogEntry(id, completion);
           setSelectedEntry(saved);
           return saved;
         }}
