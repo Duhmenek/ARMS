@@ -204,6 +204,17 @@ export interface LogEntry {
   palletTruckCondition?: 'OK' | 'NOT OK' | '';
   // Corrective action/remarks
   correctiveAction?: string;
+  // Bottom checklist fields (ALI-LFS-OPS-25-008 REV 00)
+  loadingTimeS?: string;            // LOADING TIME S (Start)
+  loadingTimeF?: string;            // LOADING TIME F (Finish)
+  truckerRep?: string;              // TRUCKER'S REPRESENTATIVE
+  truckerRepDate?: string;          // TRUCKER'S REPRESENTATIVE Date
+  truckerRepTime?: string;          // TRUCKER'S REPRESENTATIVE Time
+  // Signatory fields
+  pickedBy?: string;                // PICKED BY
+  countedCheckedBy?: string;        // COUNTED / CHECKED BY
+  loadedBy?: string;                // LOADED BY
+  validatedBy?: string;             // VALIDATED BY
   // Legacy fields (keeping for backward compatibility)
   outboundTo?: string;
   driver?: string;
@@ -288,6 +299,17 @@ export interface LogEntryCompletionInput {
   palletTruckCondition?: 'OK' | 'NOT OK' | '';
   // Corrective action/remarks
   correctiveAction?: string;
+  // Bottom checklist fields (ALI-LFS-OPS-25-008 REV 00)
+  loadingTimeS?: string;            // LOADING TIME S (Start)
+  loadingTimeF?: string;            // LOADING TIME F (Finish)
+  truckerRep?: string;              // TRUCKER'S REPRESENTATIVE
+  truckerRepDate?: string;          // TRUCKER'S REPRESENTATIVE Date
+  truckerRepTime?: string;          // TRUCKER'S REPRESENTATIVE Time
+  // Signatory fields
+  pickedBy?: string;                // PICKED BY
+  countedCheckedBy?: string;        // COUNTED / CHECKED BY
+  loadedBy?: string;                // LOADED BY
+  validatedBy?: string;             // VALIDATED BY
   // Legacy fields (keeping for backward compatibility)
   outboundTo?: string;
   proNumber?: string;

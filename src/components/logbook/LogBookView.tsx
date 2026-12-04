@@ -102,6 +102,20 @@ export const LogBookView: React.FC = () => {
     e.preventDefault();
     setSaving(true);
     setError("");
+    
+    // Outbound-specific validation for required fields
+    if (transactionType === "Outbound") {
+      const missingFields = [];
+      if (!checkedBy.trim()) missingFields.push("CHECKED BY");
+      if (!verifiedBy.trim()) missingFields.push("VERIFIED BY");
+      if (!receivedBy.trim()) missingFields.push("RECEIVED BY");
+      if (missingFields.length > 0) {
+        setError(`Complete all required fields: ${missingFields.join(", ")}`);
+        setSaving(false);
+        return;
+      }
+    }
+    
     try {
       const payload: any = {
         transactionType,
@@ -373,16 +387,31 @@ export const LogBookView: React.FC = () => {
                   </select>
                 </label>
                 <label className={labelClass}>
-                  CHECKED BY:
-                  <input value={checkedBy} onChange={e => handleInputChange(setCheckedBy, e.target.value)} className={fieldClass} />
+                  CHECKED BY: {transactionType === "Outbound" && requiredMark}
+                  <input 
+                    required={transactionType === "Outbound"}
+                    value={checkedBy} 
+                    onChange={e => handleInputChange(setCheckedBy, e.target.value)} 
+                    className={fieldClass} 
+                  />
                 </label>
                 <label className={labelClass}>
-                  VERIFIED BY:
-                  <input value={verifiedBy} onChange={e => handleInputChange(setVerifiedBy, e.target.value)} className={fieldClass} />
+                  VERIFIED BY: {transactionType === "Outbound" && requiredMark}
+                  <input 
+                    required={transactionType === "Outbound"}
+                    value={verifiedBy} 
+                    onChange={e => handleInputChange(setVerifiedBy, e.target.value)} 
+                    className={fieldClass} 
+                  />
                 </label>
                 <label className={`${labelClass} sm:col-span-2`}>
-                  RECEIVED BY:
-                  <input value={receivedBy} onChange={e => handleInputChange(setReceivedBy, e.target.value)} className={fieldClass} />
+                  RECEIVED BY: {transactionType === "Outbound" && requiredMark}
+                  <input 
+                    required={transactionType === "Outbound"}
+                    value={receivedBy} 
+                    onChange={e => handleInputChange(setReceivedBy, e.target.value)} 
+                    className={fieldClass} 
+                  />
                 </label>
                 {/* WH Location for storage assignment */}
                 <label className={`${labelClass} sm:col-span-2`}>

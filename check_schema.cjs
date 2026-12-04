@@ -1,1 +1,3 @@
-const fs=require("fs"); const dbjs=fs.readFileSync("./server/db.js","utf8"); console.log(dbjs.substring(0,800));
+const { db } = require('./server/db.js');
+const cols = db.prepare("PRAGMA table_info(log_entries)").all();
+cols.forEach(c => console.log(c.name));
