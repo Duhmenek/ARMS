@@ -14,6 +14,7 @@ interface Props {
   allowEmpty?: boolean;
   emptyLabel?: string;
   availableOnly?: boolean;
+  trackType?: 'Inbound' | 'Outbound';
 }
 
 export const StorageLocationSelect: React.FC<Props> = ({
@@ -25,22 +26,24 @@ export const StorageLocationSelect: React.FC<Props> = ({
   allowEmpty = false,
   emptyLabel = 'Assign BIN later (optional)',
   availableOnly = false,
+  trackType,
 }) => {
   const { storageLocations } = useApp();
   const [fallbackLocations, setFallbackLocations] = useState<StorageLocationOption[]>([]);
 
   useEffect(() => {
     if (storageLocations.length === 0) {
-      api<StorageLocationOption[]>('/storage-locations')
+      const params = trackType ? `?trackType=${trackType}` : '';
+      api<StorageLocationOption[]>(`/storage-locations${params}`)
         .then(setFallbackLocations)
         .catch(() => setFallbackLocations([]));
     }
-  }, [storageLocations.length]);
+  }, [storageLocations.length, trackType]);
 
   const locations = storageLocations.length > 0 ? storageLocations : fallbackLocations;
   const choices = availableOnly
-    ? locations.filter(location => location.available || location.id === value)
-    : locations;
+    ? locations.filter(location => (location.available || location.id === value) && (!trackType || location.track_type === trackType))
+    : locations.filter(location => !trackType || location.track_type === trackType);
 
   return (
     <select

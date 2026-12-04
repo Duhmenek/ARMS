@@ -175,7 +175,10 @@ function listStorageLocations(yearInput, monthInput, trackType) {
   
   // Filter by track_type if provided
   const trackFilter = trackType ? ' AND l.track_type = ?' : '';
-  const trackParams = trackType ? [year, month, year, month, year, month, year, month, year, month, year, month, trackType] : [year, month, year, month, year, month, year, month, year, month, year, month];
+  // 6 subqueries * 2 params = 12, LEFT JOIN * 2 params = 2, trackFilter * 1 = 1, total = 13 (or 12 without trackFilter)
+  const trackParams = trackType 
+    ? [year, month, year, month, year, month, year, month, year, month, year, month, trackType] 
+    : [year, month, year, month, year, month, year, month, year, month, year, month];
   
   const rows = db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,l.track_type,
     COALESCE(a.status,'Open') AS archive_table_status,
@@ -186,7 +189,7 @@ function listStorageLocations(yearInput, monthInput, trackType) {
     (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=4) AS week4_count
   FROM storage_locations l
   LEFT JOIN month_bin_archives a ON a.location_id=l.id AND a.archive_year=? AND a.archive_month=?
-  ${trackFilter}
+  ${trackFilter ? 'WHERE l.track_type = ?' : ''}
   ORDER BY l.track_type, l.zone, l.shelf, l.folder`).all(...trackParams);
   
   return rows.map(location => {

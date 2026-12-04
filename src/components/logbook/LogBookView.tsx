@@ -294,6 +294,7 @@ export const LogBookView: React.FC = () => {
                     onChange={setLocationId}
                     label="Pre-Print Storage BIN"
                     className={fieldClass}
+                    trackType={transactionType}
                   />
                 </label>
               </>
@@ -307,10 +308,6 @@ export const LogBookView: React.FC = () => {
                 <label className={labelClass}>
                   SHIPPING LINE {requiredMark}
                   <input required value={shippingLine} onChange={e => handleInputChange(setShippingLine, e.target.value)} className={fieldClass} />
-                </label>
-                <label className={labelClass}>
-                  DATE {requiredMark}
-                  <input required type="date" value={date} onChange={e => setDate(e.target.value)} className={fieldClass.replace("uppercase", "")} />
                 </label>
                 <label className={labelClass}>
                   TRUCKER {requiredMark}

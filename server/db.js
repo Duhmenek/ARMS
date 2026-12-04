@@ -263,6 +263,10 @@ ensureColumns('log_entries', {
   corrective_action: "TEXT NOT NULL DEFAULT ''",
 });
 
+ensureColumns('storage_locations', {
+  track_type: "TEXT NOT NULL DEFAULT 'Inbound'",
+});
+
 ensureColumns('records', { material_description: "TEXT NOT NULL DEFAULT ''" });
 ensureColumns('record_batches', {
   block_side: "TEXT NOT NULL DEFAULT ''",
@@ -427,12 +431,59 @@ function migrateLegacyLogUniqueCodes() {
 
 migrateLegacyLogUniqueCodes();
 
-// Seed default storage BINs only on fresh/unconfigured databases so dropdowns work immediately.
-if (sqlite.prepare('SELECT COUNT(*) AS count FROM storage_locations').get().count === 0) {
-  const seedLocation = sqlite.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity) VALUES(?,?,?,?,28)');
-  seedLocation.run(crypto.randomUUID(), 'Zone A', 'Shelf 1', 'BIN-01');
-  seedLocation.run(crypto.randomUUID(), 'Zone A', 'Shelf 1', 'BIN-02');
-  seedLocation.run(crypto.randomUUID(), 'Zone A', 'Shelf 2', 'BIN-01');
+// Seed 2027 storage BINs if they don't exist (48 Inbound + 48 Outbound for 2027).
+const existing2027Inbound = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Inbound' AND shelf LIKE 'Inbound Shelf %'").get().count;
+const existing2027Outbound = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Outbound' AND shelf LIKE 'Outbound Shelf %'").get().count;
+
+if (existing2027Inbound < 48 || existing2027Outbound < 48) {
+  const seedLocation = sqlite.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity,track_type) VALUES(?,?,?,?,?,?)');
+  let added = 0;
+  
+  // Seed 2027 Inbound BINs: INB2701W1 through INB2712W4 (48 BINs)
+  for (let month = 1; month <= 12; month++) {
+    for (let week = 1; week <= 4; week++) {
+      const monthStr = String(month).padStart(2, '0');
+      const shelfName = `Inbound Shelf ${monthStr}`;
+      const folderName = `Week ${week}`;
+      const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Inbound' AND shelf=? AND folder=?").get(shelfName, folderName).count;
+      if (!exists) {
+        seedLocation.run(
+          crypto.randomUUID(),
+          `Zone A`,
+          shelfName,
+          folderName,
+          140, // max capacity per week (140 files per week)
+          'Inbound'
+        );
+        added++;
+      }
+    }
+  }
+  
+  // Seed 2027 Outbound BINs: OUT2701W1 through OUT2712W4 (48 BINs)
+  for (let month = 1; month <= 12; month++) {
+    for (let week = 1; week <= 4; week++) {
+      const monthStr = String(month).padStart(2, '0');
+      const shelfName = `Outbound Shelf ${monthStr}`;
+      const folderName = `Week ${week}`;
+      const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Outbound' AND shelf=? AND folder=?").get(shelfName, folderName).count;
+      if (!exists) {
+        seedLocation.run(
+          crypto.randomUUID(),
+          `Zone B`,
+          shelfName,
+          folderName,
+          140, // max capacity per week (140 files per week)
+          'Outbound'
+        );
+        added++;
+      }
+    }
+  }
+  
+  if (added > 0) {
+    console.log(`[ARMS] Seeded ${added} additional 2027 storage locations (Inbound + Outbound)`);
+  }
 }
 
 // Place legacy records into the new month/week view without changing their BIN.
