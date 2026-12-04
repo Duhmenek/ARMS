@@ -77,7 +77,11 @@
 }
 
 @media print {
-  @page { size: A4 portrait; margin: 6mm; }
+  /* The 14-column Activity Report table needs landscape; 6mm margins keep the
+     whole document on exactly one A4 sheet. */
+  @page { size: A4 landscape; margin: 6mm; }
+  /* The Archive Record Index Sheet is a narrow document - keep it portrait. */
+  @page arms-portrait { size: A4 portrait; margin: 6mm; }
   html, body {
     height: auto !important;
     min-height: 0 !important;
@@ -95,6 +99,12 @@
   body:has(#record-sheet-print) *:not(:has(#record-sheet-print)):not(#record-sheet-print):not(#record-sheet-print *) {
     display: none !important;
   }
+  /* Dissolve every wrapper between <body> and the sheet (fixed overlays, flex
+     shells) so nothing can clip or offset it. The overlay is reset by its own
+     class below so its children stay in normal flow. */
+  body:has(#arms-print-sheet) *:has(#arms-print-sheet):not(#arms-print-sheet):not(.arms-print-overlay) {
+    display: contents !important;
+  }
   #arms-print-sheet,
   #arms-print-sheet *,
   #record-sheet-print,
@@ -110,6 +120,7 @@
     max-width: none !important;
     margin: 0 !important;
     box-shadow: none !important;
+    page: arms-portrait;
   }
   #arms-print-sheet {
     display: block !important;
@@ -119,6 +130,11 @@
     width: 100% !important;
     min-width: 0 !important;
     max-width: none !important;
+    /* Kill the screen-only 95vh clamp + scroll clip: in print, 95vh is one
+       page tall, so the sheet clipped its content and printed blank pages. */
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
     margin: 0 !important;
     border: 1px solid #0f172a !important;
     border-radius: 0 !important;
@@ -128,12 +144,18 @@
     color: #111827 !important;
     font-size: 9px !important;
     line-height: 1.1 !important;
-    break-inside: avoid !important;
-    page-break-inside: avoid !important;
+    /* Let the sheet fragment naturally: `avoid` on the root pushed the whole
+       document to page 2 and left page 1 blank. */
+    break-inside: auto !important;
+    page-break-inside: auto !important;
   }
+  #arms-print-sheet section { overflow: visible !important; }
+  #arms-print-sheet table { min-width: 0 !important; width: 100% !important; }
+  #arms-print-sheet thead { display: table-header-group !important; }
   .log-entry-print-modal,
   .log-entry-print-panel,
-  .arms-print-scroll-wrap {
+  .arms-print-scroll-wrap,
+  .arms-print-overlay {
     position: static !important;
     inset: auto !important;
     display: block !important;
@@ -151,6 +173,7 @@
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
+  .arms-print-toolbar { display: none !important; }
   .log-entry-screen-only { display: none !important; }
   #arms-print-sheet header { padding: 5px 10px !important; }
   #arms-print-sheet header h1 { margin-top: 2px !important; font-size: 14px !important; line-height: 1.05 !important; }
@@ -166,5 +189,12 @@
   #arms-print-sheet table { font-size: 8px !important; }
   #arms-print-sheet th, #arms-print-sheet td { padding-top: 1px !important; padding-bottom: 1px !important; line-height: 1.05 !important; }
   #arms-print-sheet.arms-print-outbound tbody tr { height: 15px !important; }
-  #arms-print-sheet section, #arms-print-sheet header, #arms-print-sheet table, #arms-print-sheet tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+  #arms-print-sheet tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+  /* Fallback for engines without :has(): LogEntryPrintModal tags <body> with
+     .arms-printing-log right before window.print(). These rules stand alone
+     (never grouped with :has() selectors) so they survive on old engines. */
+  body.arms-printing-log * { visibility: hidden !important; }
+  body.arms-printing-log #arms-print-sheet,
+  body.arms-printing-log #arms-print-sheet * { visibility: visible !important; }
+  body.arms-printing-log .arms-print-toolbar { display: none !important; }
 }
