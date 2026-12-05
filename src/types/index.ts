@@ -31,7 +31,7 @@ export type TransactionType =
   | 'Daily cycle count'
   | 'Other';
 
-export type RecordStatus = 'Available' | 'Borrowed' | 'Pending';
+export type RecordStatus = 'Available' | 'Borrowed' | 'Pending' | 'Posted';
 
 export type RetentionStatus = 'Active' | 'Semi-Active' | 'Near Expiry' | 'Disposal Due';
 
@@ -178,7 +178,7 @@ export interface LogEntry {
   batchDetails: { left: LogEntryBatchRow[]; right: LogEntryBatchRow[] };
   breakdown: { left: LogEntryBreakdown; right: LogEntryBreakdown };
   remarks: string;
-  status: 'Pre-Print' | 'Archived';
+  status: 'Pre-Print' | 'Posted' | 'Archived';
   createdBy: string;
   createdAt: string;
   // Outbound-specific fields (ADSIA Activity Report ALI-LFS-OPS-25-008 REV 00)
@@ -257,6 +257,10 @@ export interface StorageLocationOption {
   track_type?: 'Inbound' | 'Outbound';
   maxFilesPerWeek?: number;
   maxFilesPerMonth?: number;
+  startWeek?: number;
+  endWeek?: number;
+  maxFilesPerYear?: number;
+  occupied?: number;
 }
 
 export interface LogEntryCompletionInput {

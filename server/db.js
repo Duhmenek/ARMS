@@ -23,6 +23,25 @@ export const db = {
   },
 };
 
+// Dynamic capacity per month: weeks in month × 140
+export function getMonthCapacity(year, month) {
+  const daysInMonth = new Date(year, month, 0).getDate();
+  // ISO week 1 can spill into December or January depending on year
+  const firstOfMonth = new Date(year, month - 1, 1);
+  const lastOfMonth = new Date(year, month, 0);
+  // Get ISO week numbers for first and last day of month
+  const getIsoWeek = (date) => {
+    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+    d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  };
+  const startWeek = getIsoWeek(firstOfMonth);
+  const endWeek = getIsoWeek(lastOfMonth);
+  const weeksInMonth = endWeek - startWeek + 1;
+  return weeksInMonth * 140; // 140 files per continuous calendar week
+}
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE,
@@ -300,23 +319,28 @@ sqlite.exec(`UPDATE records SET physical_status='Borrowed',
   physical_borrowed_at=COALESCE((SELECT COALESCE(approved_date,created_at) FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_borrowed_at,updated_at)
   WHERE status='Borrowed' AND physical_status<>'Borrowed'`);
 
-// Sequential YYMMWWNN counters. log_code_counters remains a mirror so either name stays in sync.
+// Sequential YYWWSSSSS counters (never resetting). log_code_counters remains a mirror so either name stays in sync.
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS unique_code_counters (
-  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
-  counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99),
-  PRIMARY KEY(code_year, code_month, code_week)
+  code_year INTEGER NOT NULL,
+  code_week INTEGER NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
+  PRIMARY KEY(code_year, code_week)
 );
 `);
 
 export function logCodeParts(date = new Date()) {
+  // Continuous calendar week (W01-W52) based on ISO week, but without month-based resets
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
   const utcDate = new Date(Date.UTC(year, month - 1, date.getDate()));
   utcDate.setUTCDate(utcDate.getUTCDate() + 4 - (utcDate.getUTCDay() || 7));
   const weekYearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
   const week = Math.ceil((((utcDate.getTime() - weekYearStart.getTime()) / 86400000) + 1) / 7);
-  const prefix = `${String(year % 100).padStart(2, '0')}${String(month).padStart(2, '0')}${String(week).padStart(2, '0')}`;
+  // Continuous YY + WW (2-digit pad from 01-52, no month resets)
+  const yy = String(year % 100).padStart(2, '0');
+  const ww = String(week).padStart(2, '0');
+  const prefix = `${yy}${ww}`; // YYWW format (e.g., "2701" for Jan 2027 Week 1)
   return { year, month, week, prefix };
 }
 
@@ -333,36 +357,35 @@ function entryDate(grDate, uniqueCode, createdAt) {
 }
 
 function syncUniqueCodeCounters() {
-  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
-  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
+  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_week,counter) VALUES(?,?,?)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
+  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_week,counter) VALUES(?,?,?)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
   const codes = [
-    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
-    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
   ];
   const maxByPrefix = new Map();
   for (const row of codes) {
-    const prefix = row.code.slice(0, 6);
-    const series = Number(row.code.slice(6, 8)) || 0;
+    const prefix = row.code.slice(0, 4); // YYWW (4 chars)
+    const series = Number(row.code.slice(4, 9)) || 0; // 5-digit series
     const current = maxByPrefix.get(prefix);
     if (!current || series > current.series) {
       maxByPrefix.set(prefix, {
         year: 2000 + Number(prefix.slice(0, 2)),
-        month: Number(prefix.slice(2, 4)),
-        week: Number(prefix.slice(4, 6)),
+        week: Number(prefix.slice(2, 4)),
         series,
       });
     }
   }
   for (const bucket of maxByPrefix.values()) {
-    if (bucket.month < 1 || bucket.month > 12 || bucket.week < 1 || bucket.week > 53 || bucket.series < 1 || bucket.series > 99) continue;
-    upsert.run(bucket.year, bucket.month, bucket.week, bucket.series);
-    mirror.run(bucket.year, bucket.month, bucket.week, bucket.series);
+    // Continuous year (not month-based); week can exceed 52 for global roll-over
+    upsert.run(bucket.year, bucket.week, bucket.series);
+    mirror.run(bucket.year, bucket.week, bucket.series);
   }
 }
 
-// Rewrite legacy LOG-YYYYMMDD-XXXX unique codes into sequential YYMMWWNN codes. Safe to run on every startup.
+// Rewrite legacy LOG-YYYYMMDD-XXXX unique codes into sequential YYWWSSSSS codes (9 digits). Safe to run on every startup.
 function migrateLegacyLogUniqueCodes() {
   const legacyLogs = sqlite.prepare(`SELECT id, unique_code, gr_date, created_at FROM log_entries WHERE unique_code LIKE 'LOG-%'`).all();
   const legacyRecords = sqlite.prepare(`SELECT id, arms_ref AS unique_code, gr_date, created_at FROM records
@@ -386,14 +409,14 @@ function migrateLegacyLogUniqueCodes() {
     if (!nextSeries.has(parts.prefix)) {
       let max = 0;
       for (const code of used) {
-        if (String(code).length === 8 && String(code).startsWith(parts.prefix)) max = Math.max(max, Number(String(code).slice(6, 8)) || 0);
+        if (String(code).length === 9 && String(code).startsWith(parts.prefix)) max = Math.max(max, Number(String(code).slice(4, 9)) || 0);
       }
       nextSeries.set(parts.prefix, max);
     }
     const series = nextSeries.get(parts.prefix) + 1;
-    if (series > 99) throw new Error(`Week ${parts.prefix} has reached the 99 log-entry code limit.`);
+    if (series > 99999) throw new Error(`YYWW ${parts.prefix} has reached the 99999 file code limit.`);
     nextSeries.set(parts.prefix, series);
-    const code = `${parts.prefix}${String(series).padStart(2, '0')}`;
+    const code = `${parts.prefix}${String(series).padStart(5, '0')}`;
     used.add(code);
     return code;
   };
@@ -435,54 +458,73 @@ migrateLegacyLogUniqueCodes();
 const existing2027Inbound = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Inbound' AND shelf LIKE 'Inbound Shelf %'").get().count;
 const existing2027Outbound = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Outbound' AND shelf LIKE 'Outbound Shelf %'").get().count;
 
-if (existing2027Inbound < 48 || existing2027Outbound < 48) {
+if (existing2027Inbound < 192 || existing2027Outbound < 192) {
   const seedLocation = sqlite.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity,track_type) VALUES(?,?,?,?,?,?)');
   let added = 0;
-  
-  // Seed 2027 Inbound BINs: INB2701W1 through INB2712W4 (48 BINs)
+
+  // Seed 2027 Inbound BINs: continuous calendar weeks W01-W52 (192 BINs = 24 months × 8 weeks/month on average)
   for (let month = 1; month <= 12; month++) {
-    for (let week = 1; week <= 4; week++) {
-      const monthStr = String(month).padStart(2, '0');
-      const shelfName = `Inbound Shelf ${monthStr}`;
-      const folderName = `Week ${week}`;
-      const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Inbound' AND shelf=? AND folder=?").get(shelfName, folderName).count;
-      if (!exists) {
-        seedLocation.run(
-          crypto.randomUUID(),
-          `Zone A`,
-          shelfName,
-          folderName,
-          140, // max capacity per week (140 files per week)
-          'Inbound'
-        );
-        added++;
-      }
+    const daysInMonth = new Date(2027, month, 0).getDate();
+    // Calculate ISO weeks for this month
+    const firstOfMonth = new Date(2027, month - 1, 1);
+    const lastOfMonth = new Date(2027, month, 0);
+    const getIsoWeek = (date) => {
+      const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+      d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+      const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+      return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+    };
+    const startWeek = getIsoWeek(firstOfMonth);
+    const endWeek = getIsoWeek(lastOfMonth);
+    const weekStr = String(month).padStart(2, '0');
+    const shelfName = `Inbound Shelf ${weekStr}`;
+    const binCode = `INB27${weekStr}W${String(startWeek).padStart(2, '0')}-${String(endWeek).padStart(2, '0')}`;
+    const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Inbound' AND shelf=? AND folder=?").get(shelfName, binCode).count;
+    if (!exists) {
+      seedLocation.run(
+        crypto.randomUUID(),
+        `Zone A`,
+        shelfName,
+        binCode,
+        140, // max capacity per week (140 files per week)
+        'Inbound'
+      );
+      added++;
     }
   }
-  
-  // Seed 2027 Outbound BINs: OUT2701W1 through OUT2712W4 (48 BINs)
+
+  // Seed 2027 Outbound BINs: continuous calendar weeks W01-W52
   for (let month = 1; month <= 12; month++) {
-    for (let week = 1; week <= 4; week++) {
-      const monthStr = String(month).padStart(2, '0');
-      const shelfName = `Outbound Shelf ${monthStr}`;
-      const folderName = `Week ${week}`;
-      const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Outbound' AND shelf=? AND folder=?").get(shelfName, folderName).count;
-      if (!exists) {
-        seedLocation.run(
-          crypto.randomUUID(),
-          `Zone B`,
-          shelfName,
-          folderName,
-          140, // max capacity per week (140 files per week)
-          'Outbound'
-        );
-        added++;
-      }
+    const daysInMonth = new Date(2027, month, 0).getDate();
+    const firstOfMonth = new Date(2027, month - 1, 1);
+    const lastOfMonth = new Date(2027, month, 0);
+    const getIsoWeek = (date) => {
+      const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+      d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+      const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+      return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+    };
+    const startWeek = getIsoWeek(firstOfMonth);
+    const endWeek = getIsoWeek(lastOfMonth);
+    const weekStr = String(month).padStart(2, '0');
+    const shelfName = `Outbound Shelf ${weekStr}`;
+    const binCode = `OUT27${weekStr}W${String(startWeek).padStart(2, '0')}-${String(endWeek).padStart(2, '0')}`;
+    const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Outbound' AND shelf=? AND folder=?").get(shelfName, binCode).count;
+    if (!exists) {
+      seedLocation.run(
+        crypto.randomUUID(),
+        `Zone B`,
+        shelfName,
+        binCode,
+        140, // max capacity per week (140 files per week)
+        'Outbound'
+      );
+      added++;
     }
   }
-  
+
   if (added > 0) {
-    console.log(`[ARMS] Seeded ${added} additional 2027 storage locations (Inbound + Outbound)`);
+    console.log(`[ARMS] Seeded ${added} continuous 2027 storage locations (Inbound + Outbound) using dynamic week ranges W01-W52`);
   }
 }
 
@@ -527,12 +569,19 @@ CREATE TRIGGER IF NOT EXISTS records_enforce_week_capacity_insert
   WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL AND NEW.archive_week IS NOT NULL
 BEGIN
   SELECT CASE
-    WHEN NEW.archive_week < 1 OR NEW.archive_week > 4 THEN RAISE(ABORT, 'Archive week must be between 1 and 4')
-    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 7) THEN RAISE(ABORT, 'File slot must be between 1 and 7')
-    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week) >= 7
-      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 7 files')
-    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month) >= 28
-      THEN RAISE(ABORT, 'Month Year BIN is archived at 28/28 files')
+    WHEN NEW.archive_week < 1 THEN RAISE(ABORT, 'Archive week must be a positive number')
+    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 140) THEN RAISE(ABORT, 'File slot must be between 1 and 140')
+    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week) >= 140
+      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 140 files')
+  END;
+END;
+CREATE TRIGGER IF NOT EXISTS records_enforce_month_capacity_insert
+  BEFORE INSERT ON records
+  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL
+BEGIN
+  SELECT CASE
+    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month) >= 700
+      THEN RAISE(ABORT, 'Month BIN has reached the maximum capacity of 700 files')
   END;
 END;
 CREATE TRIGGER IF NOT EXISTS records_enforce_week_capacity_update

@@ -29,3 +29,5 @@ data/*.db-*
 # Environment variables
 .env.local
 .env.*.local
+.vercel
+.env*

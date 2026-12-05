@@ -20,7 +20,7 @@ interface AppContextType {
   markAllNotificationsRead: ()=>Promise<void>; toggleStarNotification: (id:string)=>Promise<void>; deleteNotification: (id:string)=>Promise<void>;
   dailyLogs: DailyLogCount[]; addDailyLog: (data: Omit<DailyLogCount,'id'|'submittedAt'>)=>Promise<void>;
   activities: ActivityItem[]; activeUsers: ActiveUserPresence[];
-  kpiMetrics: {transactions:number;pendingForLog:number;borrowed:number;activeUsers:number;transactionsDelta:string;pendingForLogDelta:string;borrowedDelta:string;activeUsersDelta:string};
+  kpiMetrics: {transactions:number;pendingForLog:number;pendingForPosting:number;pendingForArchive:number;borrowed:number;activeUsers:number;transactionsDelta:string;pendingForLogDelta:string;pendingForPostingDelta:string;pendingForArchiveDelta:string;borrowedDelta:string;activeUsersDelta:string};
   toastMessage: string | null; showToast: (msg:string)=>void;
 }
 interface LocalData { user:User; records:FileRecord[]; requests:BorrowRequest[]; notifications:NotificationItem[]; dailyLogs:DailyLogCount[]; logEntries:LogEntry[]; activities:ActivityItem[]; activeUsers:ActiveUserPresence[]; storageLocations?:StorageLocationOption[] }
@@ -99,7 +99,10 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
 
   const borrowed=files.filter(file=>file.status==='Borrowed'||file.physicalStatus==='Borrowed').length;
   const pendingForLog=dailyLogs[0]?dailyLogs[0].inbound+dailyLogs[0].outbound+dailyLogs[0].scrap+dailyLogs[0].inventory:0;
-  const kpiMetrics={transactions:files.length,pendingForLog,borrowed,activeUsers:activeUsers.length,transactionsDelta:'Live local data',pendingForLogDelta:'Live local data',borrowedDelta:'Live local data',activeUsersDelta:`${activeUsers.length} online`};
+  const pendingForPosting=logEntries.filter(entry=>entry.status==='Pre-Print').length;
+  const pendingForArchive=logEntries.filter(entry=>entry.status==='Posted').length;
+  const transactions=files.filter(file=>file.archiveStatus==='Archived').length;
+  const kpiMetrics={transactions,pendingForLog,pendingForPosting,pendingForArchive,borrowed,activeUsers:activeUsers.length,transactionsDelta:'Live local data',pendingForLogDelta:'Live local data',pendingForPostingDelta:'Live local data',pendingForArchiveDelta:'Live local data',borrowedDelta:'Live local data',activeUsersDelta:`${activeUsers.length} online`};
   const value:AppContextType={currentUser,isAuthenticated:!!currentUser,authLoading,authError,clearAuthError,login,logout,resetPassword,activeTab,setActiveTab,sidebarOpen,setSidebarOpen,files,borrowRequests,storageLocations,refreshStorageLocations,addFileRecord,updateFileRecord,deleteFileRecord,deleteLogEntry,returnBorrowedFile,markPhysicalBorrowed,markPhysicalReturned,submitBorrowRequest,approveBorrowRequest,rejectBorrowRequest,notifications,unreadCount:notifications.filter(n=>!n.isRead).length,markNotificationRead,markAllNotificationsRead,toggleStarNotification,logEntries,createLogEntry,archiveLogEntry,deleteNotification,dailyLogs,addDailyLog,activities,activeUsers,kpiMetrics,toastMessage,showToast};
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };

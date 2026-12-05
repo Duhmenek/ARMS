@@ -71,7 +71,7 @@ export const StorageLocationSelect: React.FC<Props> = ({
           value={location.id}
           disabled={availableOnly && !location.available && location.id !== value}
         >
-          {location.zone} / {location.shelf} / {location.folder} ({location.monthCount}/28
+          {location.zone} / {location.shelf} / W{String(location.startWeek || 1).padStart(2, '0')}-W{String(location.endWeek || 4).padStart(2, '0')} ({location.monthCount}/{location.maxFilesPerMonth || 560}
           {location.monthStatus === 'Archived' ? ' · Archived' : ''})
         </option>
       ))}

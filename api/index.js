@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import {
   sb, run, nowStamp, todayStamp, uuid, hashToken, supabaseEnvStatus,
   COOKIE, SESSION_DAYS, DEFAULT_FOLDER_CAPACITY,
-  MAX_FILES_PER_WEEK, MAX_FILES_PER_MONTH, MAX_FILES_PER_YEAR,
+  MAX_FILES_PER_WEEK,
+  getMonthWeekRange, getMonthCapacity,
   sessionUser, readCookie, addActivity, httpError,
   userView, mapLogEntry, mapRequest, mapNotification, mapActivity,
   recordSelect, hydrateRecords, recordView,
@@ -682,6 +683,9 @@ export default async function handler(req, res) {
       const trackType = q.get('trackType') || '';
       const transactionType = q.get('transactionType') || '';
 
+      const { startWeek, endWeek } = getMonthWeekRange(year, month);
+      const monthCapacity = getMonthCapacity(year, month);
+
       const locQuery = sb.from('storage_locations').select('*').order('track_type').order('zone').order('shelf').order('folder');
       if (trackType) locQuery.eq('track_type', trackType);
       const [locRows, archives, monthRecs] = await Promise.all([
@@ -693,9 +697,11 @@ export default async function handler(req, res) {
       const counts = new Map();
       for (const r of monthRecs) {
         if (!r.location_id) continue;
-        const entry = counts.get(r.location_id) || { month: 0, weeks: { 1: 0, 2: 0, 3: 0, 4: 0 } };
+        const entry = counts.get(r.location_id) || { month: 0, weeks: {} };
         entry.month += 1;
-        if (r.archive_week >= 1 && r.archive_week <= 4) entry.weeks[r.archive_week] += 1;
+        if (r.archive_week >= 1) {
+          entry.weeks[r.archive_week] = (entry.weeks[r.archive_week] || 0) + 1;
+        }
         counts.set(r.location_id, entry);
       }
 
@@ -711,24 +717,20 @@ export default async function handler(req, res) {
       const monthNum = String(month).padStart(2, '0');
       const locations = locRows.map(location => {
         const monthCount = counts.get(location.id)?.month || 0;
-        const isArchived = archiveMap.get(location.id) === 'Archived' || monthCount >= MAX_FILES_PER_MONTH;
+        const isArchived = archiveMap.get(location.id) === 'Archived' || monthCount >= monthCapacity;
         const track_type = location.track_type || 'Inbound';
         const occupied = occupiedMap.get(location.id) || 0;
+        const locationWeekCounts = counts.get(location.id)?.weeks || {};
         return {
           id: location.id, zone: location.zone, shelf: location.shelf, folder: location.folder,
           track_type, max_capacity: location.max_capacity, year, month,
           monthCount,
           monthStatus: isArchived ? 'Archived' : 'Open',
           available: !isArchived,
-          weekCounts: {
-            1: counts.get(location.id)?.weeks[1] || 0,
-            2: counts.get(location.id)?.weeks[2] || 0,
-            3: counts.get(location.id)?.weeks[3] || 0,
-            4: counts.get(location.id)?.weeks[4] || 0,
-          },
+          weekCounts: locationWeekCounts,
           maxFilesPerWeek: MAX_FILES_PER_WEEK,
-          maxFilesPerMonth: MAX_FILES_PER_MONTH,
-          binCode: `${track_type === 'Outbound' ? 'OUT' : 'INB'}27${monthNum}W1-W4`,
+          maxFilesPerMonth: monthCapacity,
+          binCode: `${track_type === 'Outbound' ? 'OUT' : 'INB'}27${monthNum}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`,
           occupied,
           remaining: Math.max(0, location.max_capacity - occupied),
           occupancyPercent: location.max_capacity > 0 ? Math.round((occupied / location.max_capacity) * 100) : 0,
@@ -766,10 +768,10 @@ export default async function handler(req, res) {
           remaining: trackCapacity - trackOccupied,
           occupancyPercent: trackCapacity ? Math.round(trackOccupied / trackCapacity * 100) : 0,
           maxPerWeek: MAX_FILES_PER_WEEK,
-          maxPerMonth: MAX_FILES_PER_MONTH,
-          maxPerYear: MAX_FILES_PER_YEAR,
+          maxPerMonth: MAX_FILES_PER_WEEK * 52, // 7280 max per year (52 weeks × 140)
+          maxPerYear: MAX_FILES_PER_WEEK * 52,
           binsConfigured: trackLocations.length,
-          binFormat: t === 'Outbound' ? 'OUT27MMW1-W4' : 'INB27MMW1-W4',
+          binFormat: t === 'Outbound' ? 'OUT27MMWW-WW' : 'INB27MMWW-WW',
         };
       });
 
@@ -824,8 +826,8 @@ export default async function handler(req, res) {
         expansionAlert,
         recommendations,
         maxFilesPerWeek: MAX_FILES_PER_WEEK,
-        maxFilesPerMonth: MAX_FILES_PER_MONTH,
-        maxFilesPerYear: MAX_FILES_PER_YEAR,
+        maxFilesPerMonth: getMonthCapacity(year, month),
+        maxFilesPerYear: MAX_FILES_PER_WEEK * 52,
         currentYear: year,
         currentMonth: month,
       });

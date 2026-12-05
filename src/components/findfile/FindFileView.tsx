@@ -7,6 +7,7 @@ import { PhysicalBorrowModal } from './PhysicalBorrowModal';
 import { RecordPrintModal } from './RecordPrintModal';
 import { LogEntryPrintModal } from '../logbook/LogEntryPrintModal';
 import { StorageLocationSelect } from '../common/StorageLocationSelect';
+import { getMonthWeekRange, MAX_FILES_PER_WEEK } from '../common/utils';
 import {
   Search,
   FolderMinus,
@@ -78,7 +79,7 @@ const formatBinCode = (trackType: 'Inbound' | 'Outbound', year: number, month: n
   const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
   const yearStr = String(year).slice(-2);
   const monthStr = String(month).padStart(2, '0');
-  const weekStr = String(week);
+  const weekStr = String(week).padStart(2, '0');
   return `${prefix}${yearStr}${monthStr}W${weekStr}`;
 };
 
@@ -86,7 +87,8 @@ const formatBinCodeRange = (trackType: 'Inbound' | 'Outbound', year: number, mon
   const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
   const yearStr = String(year).slice(-2);
   const monthStr = String(month).padStart(2, '0');
-  return `${prefix}${yearStr}${monthStr}W1-W4`;
+  const { startWeek, endWeek } = getMonthWeekRange(year, month);
+  return `${prefix}${yearStr}${monthStr}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
 };
 
 const formatTimestamp = (value?: string) => {
@@ -99,8 +101,8 @@ const formatTimestamp = (value?: string) => {
 const sortByUniqueCode = (a: FileRecord, b: FileRecord) => {
   const codeA = a.archivedLogEntry?.uniqueCode || a.armsRef || '';
   const codeB = b.archivedLogEntry?.uniqueCode || b.armsRef || '';
-  const isCodeA = /^\d{8}$/.test(codeA);
-  const isCodeB = /^\d{8}$/.test(codeB);
+  const isCodeA = /^\d{8,9}$/.test(codeA); // Support both legacy 8-digit and new 9-digit codes
+  const isCodeB = /^\d{8,9}$/.test(codeB);
   if (isCodeA && isCodeB) return codeA.localeCompare(codeB, undefined, { numeric: true });
   return (a.fileSequence || 99) - (b.fileSequence || 99) || codeA.localeCompare(codeB, undefined, { numeric: true });
 };
@@ -252,12 +254,11 @@ export const FindFileView: React.FC = () => {
       );
       const inboundAllFiles = inboundFiles;
       const inboundBorrowedCount = inboundAllFiles.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
-      const inboundIsArchived = inboundAllFiles.length >= 560 || [1,2,3,4].every(w => 
-        inboundAllFiles.filter(f => (f.archiveWeek || 1) === w).length >= 140
-      );
 
-      // Build weeks for this month
-      const inboundWeeks = [1, 2, 3, 4].map(week => {
+      // Build weeks for this month (continuous calendar weeks W01-W52)
+      const { startWeek, endWeek } = getMonthWeekRange(2027, month);
+      const weeksInMonth = Array.from({ length: endWeek - startWeek + 1 }, (_, i) => startWeek + i);
+      const inboundWeeks = weeksInMonth.map(week => {
         const weekAll = inboundAllFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const weekMatched = inboundMatchedFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
@@ -268,10 +269,15 @@ export const FindFileView: React.FC = () => {
           allFiles: weekAll,
           matchedFiles: weekMatched,
           count: weekAll.length,
-          isFull: weekAll.length >= 140,
+          isFull: weekAll.length >= MAX_FILES_PER_WEEK,
           borrowedCount: borrowedInWeek,
         };
       });
+
+      const inboundMaxFilesPerMonth = weeksInMonth.length * MAX_FILES_PER_WEEK;
+      const inboundIsArchived = inboundAllFiles.length >= inboundMaxFilesPerMonth || weeksInMonth.every(w =>
+        inboundAllFiles.filter(f => (f.archiveWeek || 1) === w).length >= MAX_FILES_PER_WEEK
+      );
 
       inboundTrack.months.push({
         key: `Inbound:2027:${month}`,
@@ -280,14 +286,14 @@ export const FindFileView: React.FC = () => {
         year: 2027,
         month,
         monthYearLabel: formatMonthYear(2027, month),
-        binLabel: `Zone A / Inbound Shelf ${monthStr} / Week 1-4`,
+        binLabel: `Zone A / Inbound Shelf ${monthStr} / W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`,
         binCode: formatBinCodeRange('Inbound', 2027, month),
         allFiles: inboundAllFiles,
         matchedFiles: inboundMatchedFiles,
         isArchived: inboundIsArchived,
         borrowedCount: inboundBorrowedCount,
-        maxFilesPerWeek: 140,
-        maxFilesPerMonth: 560,
+        maxFilesPerWeek: MAX_FILES_PER_WEEK,
+        maxFilesPerMonth: inboundMaxFilesPerMonth,
         weeks: inboundWeeks
       });
 
@@ -303,11 +309,11 @@ export const FindFileView: React.FC = () => {
       );
       const outboundAllFiles = outboundFiles;
       const outboundBorrowedCount = outboundAllFiles.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
-      const outboundIsArchived = outboundAllFiles.length >= 560 || [1,2,3,4].every(w => 
-        outboundAllFiles.filter(f => (f.archiveWeek || 1) === w).length >= 140
-      );
 
-      const outboundWeeks = [1, 2, 3, 4].map(week => {
+      // Build weeks for this month (continuous calendar weeks W01-W52)
+      const outStartEnd = getMonthWeekRange(2027, month);
+      const outWeeksInMonth = Array.from({ length: outStartEnd.endWeek - outStartEnd.startWeek + 1 }, (_, i) => outStartEnd.startWeek + i);
+      const outboundWeeks = outWeeksInMonth.map(week => {
         const weekAll = outboundAllFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const weekMatched = outboundMatchedFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
@@ -318,10 +324,15 @@ export const FindFileView: React.FC = () => {
           allFiles: weekAll,
           matchedFiles: weekMatched,
           count: weekAll.length,
-          isFull: weekAll.length >= 140,
+          isFull: weekAll.length >= MAX_FILES_PER_WEEK,
           borrowedCount: borrowedInWeek,
         };
       });
+
+      const outboundMaxFilesPerMonth = outWeeksInMonth.length * MAX_FILES_PER_WEEK;
+      const outboundIsArchived = outboundAllFiles.length >= outboundMaxFilesPerMonth || outWeeksInMonth.every(w =>
+        outboundAllFiles.filter(f => (f.archiveWeek || 1) === w).length >= MAX_FILES_PER_WEEK
+      );
 
       outboundTrack.months.push({
         key: `Outbound:2027:${month}`,
@@ -330,21 +341,21 @@ export const FindFileView: React.FC = () => {
         year: 2027,
         month,
         monthYearLabel: formatMonthYear(2027, month),
-        binLabel: `Zone B / Outbound Shelf ${monthStr} / Week 1-4`,
+        binLabel: `Zone B / Outbound Shelf ${monthStr} / W${String(outStartEnd.startWeek).padStart(2, '0')}-W${String(outStartEnd.endWeek).padStart(2, '0')}`,
         binCode: formatBinCodeRange('Outbound', 2027, month),
         allFiles: outboundAllFiles,
         matchedFiles: outboundMatchedFiles,
         isArchived: outboundIsArchived,
         borrowedCount: outboundBorrowedCount,
-        maxFilesPerWeek: 140,
-        maxFilesPerMonth: 560,
+        maxFilesPerWeek: MAX_FILES_PER_WEEK,
+        maxFilesPerMonth: outboundMaxFilesPerMonth,
         weeks: outboundWeeks
       });
     }
 
-    // Sort months: newest first (Dec -> Jan)
-    inboundTrack.months.sort((a, b) => b.month - a.month);
-    outboundTrack.months.sort((a, b) => b.month - a.month);
+    // Sort months: ascending (Jan -> Dec)
+    inboundTrack.months.sort((a, b) => a.month - b.month);
+    outboundTrack.months.sort((a, b) => a.month - b.month);
 
     return [inboundTrack, outboundTrack];
   }, [files, filteredFiles, storageLocations, filterBin, filterTrackType]);
@@ -455,6 +466,8 @@ export const FindFileView: React.FC = () => {
 
   const renderStatusBadges = (file: FileRecord) => {
     const isPhysBorrowed = file.physicalStatus === 'Borrowed' || file.status === 'Borrowed';
+    const isArchived = file.archiveStatus === 'Archived';
+    const logEntryStatus = file.archivedLogEntry?.status;
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         {isPhysBorrowed ? (
@@ -467,6 +480,21 @@ export const FindFileView: React.FC = () => {
               Slot Locked
             </span>
           </>
+        ) : isArchived ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-emerald-800">
+            <CheckCircle2 className="h-2.5 w-2.5" />
+            Archived
+          </span>
+        ) : logEntryStatus === 'Posted' ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-blue-800">
+            <CheckCircle2 className="h-2.5 w-2.5" />
+            Posted
+          </span>
+        ) : logEntryStatus === 'Pre-Print' ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+            <FileText className="h-2.5 w-2.5" />
+            Pre-print
+          </span>
         ) : (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-emerald-800">
             <CheckCircle2 className="h-2.5 w-2.5" />
@@ -488,7 +516,7 @@ export const FindFileView: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {trackFolders.map(track => {
           const totalFiles = track.months.reduce((sum, m) => sum + m.allFiles.length, 0);
-          const totalCapacity = track.months.length * 560;
+          const totalCapacity = track.months.reduce((sum, m) => sum + m.maxFilesPerMonth, 0);
           const totalBorrowed = track.months.reduce((sum, m) => sum + m.borrowedCount, 0);
           const pct = totalCapacity > 0 ? Math.round((totalFiles / totalCapacity) * 100) : 0;
           
@@ -528,7 +556,7 @@ export const FindFileView: React.FC = () => {
                   {track.label}
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  {track.zone} · {track.shelfPrefix} 01-12 · 48 Weekly BINs · 6,720 capacity
+                  {track.zone} · {track.shelfPrefix} 01-12 · 52 Weekly BINs · 7,280 capacity
                 </p>
               </div>
 
@@ -540,7 +568,7 @@ export const FindFileView: React.FC = () => {
                   />
                 </div>
                 <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>12 Months × 4 Weeks × 140 slots = 6,720 capacity</span>
+                  <span>12 Months × 52 Continuous Weeks × 140 slots = 7,280 capacity</span>
                   <span className="font-bold" style={{ color: track.color }}>Open →</span>
                 </div>
               </div>
@@ -821,7 +849,7 @@ export const FindFileView: React.FC = () => {
             <p className="mt-1 text-xs text-slate-600">
               BIN Location: <strong>{activeMonthFolder.binLabel}</strong>
               {activeMonthFolder.isArchived
-                ? ` — All 4 weeks are full (${activeMonthFolder.maxFilesPerMonth || 560}/${activeMonthFolder.maxFilesPerMonth || 560}). Sealed against new insertions; all records remain viewable, searchable, and printable.`
+                ? ` — All ${activeMonthFolder.weeks?.length || 4} weeks are full (${activeMonthFolder.maxFilesPerMonth || 560}/${activeMonthFolder.maxFilesPerMonth || 560}). Sealed against new insertions; all records remain viewable, searchable, and printable.`
                 : ` — Select a Week sub-folder to inspect its ${activeMonthFolder.maxFilesPerWeek || 140} physical file slots.`}
             </p>
           </div>
@@ -1202,6 +1230,7 @@ export const FindFileView: React.FC = () => {
             <option value="Borrowed">Borrowed Only (Locked)</option>
             <option value="Available">Available Only</option>
             <option value="Pending">Pending Approval Only</option>
+            <option value="Posted">Posted Only</option>
           </select>
 
           <select

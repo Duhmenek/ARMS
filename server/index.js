@@ -141,9 +141,10 @@ function monthLabel(year, month) {
   return new Date(Number(year), Number(month) - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
 }
 
-// New BIN hierarchy format: [INB|OUT]27[01-12]W[1-4]
-// INB27[01-12]W[1-4] for Inbound, OUT27[01-12]W[1-4] for Outbound
-// 48 week slots per track (12 months × 4 weeks), 140 files/week, 560/month, 6720 total per track
+// New BIN hierarchy format: [INB|OUT]27MMWW-WW (continuous 52-week, 140 files/week, 700 max/month, 7,280/year)
+// INB27MMWW-WW for Inbound, OUT27MMWW-WW for Outbound
+// Continuous calendar weeks (ISO) W01-W52 across all 12 months
+// 48 BINs per track (96 total), 140 files/week, 700-7280 files/month depending on week count in month
 function getTrackPrefix(trackType) {
   return trackType === 'Outbound' ? 'OUT' : 'INB';
 }
@@ -162,15 +163,38 @@ function formatSlotLabel(location, year, month, week, sequence) {
   return `${binCode} -> Slot ${String(sequence || 1).padStart(3, '0')}`;
 }
 
-function getMaxFilesPerWeek() { return 140; }
-function getMaxFilesPerMonth() { return 560; } // 140 × 4
-function getMaxFilesPerYear() { return 6720; } // 560 × 12
+const MAX_FILES_PER_WEEK = 140;
+
+function getIsoWeek(date) {
+  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
+
+function getMonthWeekRange(year, month) {
+  const firstOfMonth = new Date(year, month - 1, 1);
+  const lastOfMonth = new Date(year, month, 0);
+  const startWeek = getIsoWeek(firstOfMonth);
+  const endWeek = getIsoWeek(lastOfMonth);
+  return { startWeek, endWeek, weeksInMonth: endWeek - startWeek + 1 };
+}
+
+function getMonthCapacity(year, month) {
+  const { weeksInMonth } = getMonthWeekRange(year, month);
+  return weeksInMonth * MAX_FILES_PER_WEEK;
+}
+
+function getMaxFilesPerWeek() { return MAX_FILES_PER_WEEK; }
+function getMaxFilesPerMonth(year, month) { return getMonthCapacity(year, month); }
+function getMaxFilesPerYear() { return MAX_FILES_PER_WEEK * 52; }
 function listStorageLocations(yearInput, monthInput, trackType) {
   const now = new Date();
   const year = Number(yearInput) || now.getFullYear();
   const month = Number(monthInput) || (now.getMonth() + 1);
   
-  const maxFilesPerMonth = getMaxFilesPerMonth();
+  const { startWeek, endWeek, weeksInMonth } = getMonthWeekRange(year, month);
+  const maxFilesPerMonth = getMaxFilesPerMonth(year, month);
   const maxFilesPerWeek = getMaxFilesPerWeek();
   
   // Filter by track_type if provided
@@ -194,12 +218,14 @@ function listStorageLocations(yearInput, monthInput, trackType) {
   
   return rows.map(location => {
     const isArchived = location.archive_table_status === 'Archived' || location.month_count >= maxFilesPerMonth;
+    const trackType = location.track_type || 'Inbound';
+    const binCode = `${getTrackPrefix(trackType)}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
     return {
       id: location.id,
       zone: location.zone,
       shelf: location.shelf,
       folder: location.folder,
-      track_type: location.track_type || 'Inbound',
+      track_type: trackType,
       max_capacity: location.max_capacity,
       year,
       month,
@@ -214,7 +240,9 @@ function listStorageLocations(yearInput, monthInput, trackType) {
       },
       maxFilesPerWeek,
       maxFilesPerMonth,
-      binCode: formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4'),
+      startWeek,
+      endWeek,
+      binCode,
     };
   });
 }
@@ -229,20 +257,21 @@ function allocateMonthSlot(locationId, excludeId = '', options = {}) {
   if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new Error('Invalid archive year');
   if (!Number.isInteger(month) || month < 1 || month > 12) throw new Error('Invalid archive month');
   
-  const maxFilesPerMonth = getMaxFilesPerMonth(); // 560
-  const maxFilesPerWeek = getMaxFilesPerWeek(); // 140
+  const { startWeek, endWeek, weeksInMonth } = getMonthWeekRange(year, month);
+  const maxFilesPerMonth = getMaxFilesPerMonth(year, month);
+  const maxFilesPerWeek = getMaxFilesPerWeek();
   
   const rows = db.prepare(`SELECT id,archive_week,file_sequence,physical_status,arms_ref FROM records WHERE location_id=? AND archive_year=? AND archive_month=? AND id<>?`)
     .all(locationId, year, month, excludeId);
   const archiveRow = db.prepare('SELECT status FROM month_bin_archives WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId, year, month);
   if (rows.length >= maxFilesPerMonth || archiveRow?.status === 'Archived') {
-    const binCode = formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
+    const binCode = `${getTrackPrefix(location.track_type || 'Inbound')}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
     throw new Error(`${binCode} is Archived (${maxFilesPerMonth} / ${maxFilesPerMonth} files) and sealed against new insertions.`);
   }
   const hasWeek = options.week !== undefined && options.week !== null && options.week !== '';
   if (hasWeek) {
     const week = Number(options.week);
-    if (!Number.isInteger(week) || week < 1 || week > 4) throw new Error('Week folder must be between Week 1 and Week 4');
+    if (!Number.isInteger(week) || week < startWeek || week > endWeek) throw new Error(`Week folder must be between Week ${startWeek} and Week ${endWeek} for ${monthLabel(year, month)}`);
     const weekRows = rows.filter(row => row.archive_week === week);
     if (weekRows.length >= maxFilesPerWeek) {
       const binCode = formatBinCode(location.track_type || 'Inbound', year, month, week);
@@ -268,7 +297,7 @@ function allocateMonthSlot(locationId, excludeId = '', options = {}) {
     }
     throw new Error(`Week ${week} in ${monthLabel(year, month)} is full (${maxFilesPerWeek} / ${maxFilesPerWeek} files).`);
   }
-  for (let week = 1; week <= 4; week++) {
+  for (let week = startWeek; week <= endWeek; week++) {
     const weekRows = rows.filter(row => row.archive_week === week);
     if (weekRows.length >= maxFilesPerWeek) continue;
     const used = new Set(weekRows.map(row => row.file_sequence));
@@ -276,19 +305,20 @@ function allocateMonthSlot(locationId, excludeId = '', options = {}) {
       if (!used.has(sequence)) return { year, month, week, sequence };
     }
   }
-  throw new Error(`All four weeks in ${monthLabel(year, month)} BIN are full (${maxFilesPerMonth} / ${maxFilesPerMonth} files).`);
+  throw new Error(`All ${weeksInMonth} weeks in ${monthLabel(year, month)} BIN are full (${maxFilesPerMonth} / ${maxFilesPerMonth} files).`);
 }
 function refreshMonthBinStatus(locationId, year, month, user = null) {
   if (!locationId || !year || !month) return;
   const location = db.prepare('SELECT track_type FROM storage_locations WHERE id=?').get(locationId);
-  const maxFilesPerMonth = getMaxFilesPerMonth(); // 560
-  const maxFilesPerWeek = getMaxFilesPerWeek(); // 140
+  const { startWeek, endWeek, weeksInMonth } = getMonthWeekRange(year, month);
+  const maxFilesPerMonth = getMaxFilesPerMonth(year, month);
+  const maxFilesPerWeek = getMaxFilesPerWeek();
   
   const rows = db.prepare('SELECT archive_week, COUNT(*) AS n FROM records WHERE location_id=? AND archive_year=? AND archive_month=? GROUP BY archive_week').all(locationId, year, month);
   const total = rows.reduce((sum, r) => sum + r.n, 0);
   const weekCounts = new Map(rows.map(r => [r.archive_week, r.n]));
-  const allFourWeeksFull = [1, 2, 3, 4].every(w => (weekCounts.get(w) || 0) >= maxFilesPerWeek);
-  const isArchived = total >= maxFilesPerMonth || allFourWeeksFull;
+  const allWeeksFull = Array.from({ length: weeksInMonth }, (_, i) => startWeek + i).every(w => (weekCounts.get(w) || 0) >= maxFilesPerWeek);
+  const isArchived = total >= maxFilesPerMonth || allWeeksFull;
   const nextStatus = isArchived ? 'Archived' : 'Open';
   const prev = db.prepare('SELECT status FROM month_bin_archives WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId, year, month);
   db.prepare('UPDATE records SET month_bin_status=? WHERE location_id=? AND archive_year=? AND archive_month=?')
@@ -302,7 +332,7 @@ function refreshMonthBinStatus(locationId, year, month, user = null) {
     .run(locationId, year, month, nextStatus, total, nextStatus);
   if (isArchived && prev?.status !== 'Archived' && user) {
     const loc = db.prepare('SELECT zone,shelf,folder,track_type FROM storage_locations WHERE id=?').get(locationId);
-    const binCode = formatBinCode(loc?.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
+    const binCode = `${getTrackPrefix(loc?.track_type || 'Inbound')}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
     addActivity(user, 'log_entry', 'Month BIN Auto-Archived', `${binCode} reached ${maxFilesPerMonth}/${maxFilesPerMonth} files and was automatically marked Archived.`, null, 'Archived');
   }
 }
@@ -784,9 +814,10 @@ app.get('/api/private/storage-utilization', (req,res) => {
   const trackType=req.query.trackType || ''; // 'Inbound' | 'Outbound' | ''
   const transactionType=req.query.transactionType || ''; // Transaction type filter
   
-  const maxFilesPerMonth=getMaxFilesPerMonth(); // 560
-  const maxFilesPerWeek=getMaxFilesPerWeek(); // 140
-  const maxFilesPerYear=getMaxFilesPerYear(); // 6720
+  const { startWeek, endWeek, weeksInMonth } = getMonthWeekRange(year, month);
+  const maxFilesPerMonth = getMaxFilesPerMonth(year, month);
+  const maxFilesPerWeek = getMaxFilesPerWeek();
+  const maxFilesPerYear = getMaxFilesPerYear();
   
   // Filter by track_type if provided
   const trackFilter=trackType ? ' AND l.track_type = ?' : '';
@@ -807,9 +838,9 @@ app.get('/api/private/storage-utilization', (req,res) => {
     .map(location => {
       const isArchived = location.archive_table_status === 'Archived' || location.month_count >= maxFilesPerMonth;
       const track_type = location.track_type || 'Inbound';
-      const monthNum = String(month).padStart(2, '0');
       const binPrefix = track_type === 'Outbound' ? 'OUT' : 'INB';
-      const binCode = `${binPrefix}27${monthNum}W1-W4`;
+      const monthNum = String(month).padStart(2, '0');
+      const binCode = `${binPrefix}${String(year).slice(-2)}${monthNum}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
       return {
         id: location.id,
         zone: location.zone,
@@ -830,10 +861,12 @@ app.get('/api/private/storage-utilization', (req,res) => {
         },
         maxFilesPerWeek,
         maxFilesPerMonth,
+        startWeek,
+        endWeek,
         binCode,
       };
     });
-  
+
   // Also get occupied counts including borrowed files
   const locationIds = locations.map(l => l.id);
   let occupiedMap = new Map();
@@ -883,19 +916,17 @@ app.get('/api/private/storage-utilization', (req,res) => {
     const trackLocations = locationsWithOccupied.filter(l => l.track_type === t);
     const trackCapacity = trackLocations.reduce((sum, l) => sum + l.max_capacity, 0);
     const trackOccupied = trackLocations.reduce((sum, l) => sum + l.occupied, 0);
-    const maxPerMonth = getMaxFilesPerMonth();
-    const maxPerYear = getMaxFilesPerYear();
     return {
       trackType: t,
       capacity: trackCapacity,
       occupied: trackOccupied,
       remaining: trackCapacity - trackOccupied,
       occupancyPercent: trackCapacity ? Math.round(trackOccupied / trackCapacity * 100) : 0,
-      maxPerWeek: getMaxFilesPerWeek(),
-      maxPerMonth: maxPerMonth,
-      maxPerYear: maxPerYear,
+      maxPerWeek: maxFilesPerWeek,
+      maxPerMonth: maxFilesPerMonth,
+      maxPerYear: maxFilesPerYear,
       binsConfigured: trackLocations.length,
-      binFormat: t === 'Outbound' ? 'OUT27MMW1-W4' : 'INB27MMW1-W4'
+      binFormat: t === 'Outbound' ? `OUT${String(year).slice(-2)}MMW${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}` : `INB${String(year).slice(-2)}MMW${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`
     };
   });
   

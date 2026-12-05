@@ -7,9 +7,39 @@ import { sb, run, nowStamp, todayStamp, uuid, hashToken, supabaseEnvStatus } fro
 export const COOKIE = 'arms_session';
 export const SESSION_DAYS = Number(process.env.SESSION_DAYS || 1);
 export const DEFAULT_FOLDER_CAPACITY = Number(process.env.DEFAULT_FOLDER_CAPACITY || 28);
-export const MAX_FILES_PER_WEEK = 140;   // per week folder
-export const MAX_FILES_PER_MONTH = 560;  // 140 x 4
-export const MAX_FILES_PER_YEAR = 6720;  // 560 x 12
+export const MAX_FILES_PER_WEEK = 140;   // per week folder (continuous calendar weeks, 52 per year)
+
+// Dynamic monthly capacity: weeks in month × 140
+export function getMonthCapacity(year, month) {
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const firstOfMonth = new Date(year, month - 1, 1);
+  const lastOfMonth = new Date(year, month, 0);
+  const getIsoWeek = (date) => {
+    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+    d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  };
+  const startWeek = getIsoWeek(firstOfMonth);
+  const endWeek = getIsoWeek(lastOfMonth);
+  const weeksInMonth = endWeek - startWeek + 1;
+  return weeksInMonth * MAX_FILES_PER_WEEK;
+}
+
+// Get start and end ISO week numbers for a given month
+export function getMonthWeekRange(year, month) {
+  const firstOfMonth = new Date(year, month - 1, 1);
+  const lastOfMonth = new Date(year, month, 0);
+  const getIsoWeek = (date) => {
+    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+    d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  };
+  const startWeek = getIsoWeek(firstOfMonth);
+  const endWeek = getIsoWeek(lastOfMonth);
+  return { startWeek, endWeek, weeksInMonth: endWeek - startWeek + 1 };
+}
 
 export const uuidv4 = uuid;
 export { nowStamp, todayStamp, hashToken, run, sb, supabaseEnvStatus };
@@ -176,7 +206,7 @@ export async function hydrateRecords(rows) {
 }
 
 // ---------------------------------------------------------------------------
-// BIN hierarchy: [INB|OUT]27[01-12]W[1-4], 140 files/week, 560/month, 6720/year
+// BIN hierarchy: [INB|OUT]27MMWW-WW (continuous 52-week, 140 files/week, 700 max/month, 7,280/year)
 // ---------------------------------------------------------------------------
 export const getTrackPrefix = trackType => (trackType === 'Outbound' ? 'OUT' : 'INB');
 
@@ -214,18 +244,29 @@ export async function listStorageLocations(yearInput, monthInput, trackType) {
   const recs = await run(
     sb.from('records').select('location_id,archive_week').eq('archive_year', year).eq('archive_month', month)
   );
+  const { startWeek, endWeek } = getMonthWeekRange(year, month);
   const counts = new Map();
   for (const r of recs) {
     if (!r.location_id) continue;
-    const entry = counts.get(r.location_id) || { month: 0, weeks: { 1: 0, 2: 0, 3: 0, 4: 0 } };
+    const entry = counts.get(r.location_id) || { month: 0, weekCounts: {} };
     entry.month += 1;
-    if (r.archive_week >= 1 && r.archive_week <= 4) entry.weeks[r.archive_week] += 1;
+    // Use continuous week number
+    if (Number.isInteger(r.archive_week) && r.archive_week >= 1) {
+      entry.weekCounts[r.archive_week] = (entry.weekCounts[r.archive_week] || 0) + 1;
+    }
     counts.set(r.location_id, entry);
   }
 
+  // Generate week selector options based on month's continuous weeks
+  const weekOptions = Array.from({ length: endWeek - startWeek + 1 }, (_, i) => startWeek + i).map(w => ({
+    value: w,
+    label: `W${String(w).padStart(2, '0')}`
+  }));
+
   return locations.map(location => {
     const monthCount = counts.get(location.id)?.month || 0;
-    const isArchived = archiveMap.get(location.id) === 'Archived' || monthCount >= MAX_FILES_PER_MONTH;
+    const maxFilesThisMonth = getMonthCapacity(year, month);
+    const isArchived = archiveMap.get(location.id) === 'Archived' || monthCount >= maxFilesThisMonth;
     return {
       id: location.id,
       zone: location.zone,
@@ -238,15 +279,11 @@ export async function listStorageLocations(yearInput, monthInput, trackType) {
       monthCount,
       monthStatus: isArchived ? 'Archived' : 'Open',
       available: !isArchived,
-      weekCounts: {
-        1: counts.get(location.id)?.weeks[1] || 0,
-        2: counts.get(location.id)?.weeks[2] || 0,
-        3: counts.get(location.id)?.weeks[3] || 0,
-        4: counts.get(location.id)?.weeks[4] || 0,
-      },
+      weekOptions,
+      weekCounts: counts.get(location.id)?.weekCounts || {},
       maxFilesPerWeek: MAX_FILES_PER_WEEK,
-      maxFilesPerMonth: MAX_FILES_PER_MONTH,
-      binCode: formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4'),
+      maxFilesPerMonth: maxFilesThisMonth,
+      binCode: formatBinCode(location.track_type || 'Inbound', year, month, startWeek).replace(/W\d{2}$/, `W${String(startWeek).padStart(2, '0')}-${String(endWeek).padStart(2, '0')}`),
     };
   });
 }
@@ -266,17 +303,19 @@ export async function allocateMonthSlot(locationId, excludeId = '', options = {}
     sb.from('records').select('id,archive_week,file_sequence,physical_status,arms_ref')
       .eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month).neq('id', excludeId)
   );
+  const { startWeek, endWeek } = getMonthWeekRange(year, month);
   const archiveRow = await run(
     sb.from('month_bin_archives').select('status').eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month).maybeSingle()
   );
-  if (rows.length >= MAX_FILES_PER_MONTH || archiveRow?.status === 'Archived') {
-    const binCode = formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
-    throw httpError(400, `${binCode} is Archived (${MAX_FILES_PER_MONTH} / ${MAX_FILES_PER_MONTH} files) and sealed against new insertions.`);
+  const maxFilesThisMonth = getMonthCapacity(year, month);
+  if (rows.length >= maxFilesThisMonth || archiveRow?.status === 'Archived') {
+    const binCode = formatBinCode(location.track_type || 'Inbound', year, month, startWeek).replace(/W\d{2}$/, `W${String(startWeek).padStart(2, '0')}-${String(endWeek).padStart(2, '0')}`);
+    throw httpError(400, `${binCode} is Archived (${maxFilesThisMonth} / ${maxFilesThisMonth} files) and sealed against new insertions.`);
   }
   const hasWeek = options.week !== undefined && options.week !== null && options.week !== '';
   if (hasWeek) {
     const week = Number(options.week);
-    if (!Number.isInteger(week) || week < 1 || week > 4) throw httpError(400, 'Week folder must be between Week 1 and Week 4');
+    if (!Number.isInteger(week) || week < 1) throw httpError(400, 'Week must be a positive number');
     const weekRows = rows.filter(row => row.archive_week === week);
     if (weekRows.length >= MAX_FILES_PER_WEEK) {
       const binCode = formatBinCode(location.track_type || 'Inbound', year, month, week);
@@ -302,7 +341,7 @@ export async function allocateMonthSlot(locationId, excludeId = '', options = {}
     }
     throw httpError(400, `Week ${week} in ${monthLabel(year, month)} is full (${MAX_FILES_PER_WEEK} / ${MAX_FILES_PER_WEEK} files).`);
   }
-  for (let week = 1; week <= 4; week++) {
+  for (let week = startWeek; week <= endWeek; week++) {
     const weekRows = rows.filter(row => row.archive_week === week);
     if (weekRows.length >= MAX_FILES_PER_WEEK) continue;
     const used = new Set(weekRows.map(row => row.file_sequence));
@@ -310,7 +349,7 @@ export async function allocateMonthSlot(locationId, excludeId = '', options = {}
       if (!used.has(sequence)) return { year, month, week, sequence };
     }
   }
-  throw httpError(400, `All four weeks in ${monthLabel(year, month)} BIN are full (${MAX_FILES_PER_MONTH} / ${MAX_FILES_PER_MONTH} files).`);
+  throw httpError(400, `All weeks in ${monthLabel(year, month)} BIN are full (${maxFilesThisMonth} / ${maxFilesThisMonth} files).`);
 }
 
 export async function refreshMonthBinStatus(locationId, year, month, user = null) {
@@ -321,8 +360,10 @@ export async function refreshMonthBinStatus(locationId, year, month, user = null
   const weekCounts = new Map();
   for (const r of rows) weekCounts.set(r.archive_week, (weekCounts.get(r.archive_week) || 0) + 1);
   const total = rows.length;
-  const allFourWeeksFull = [1, 2, 3, 4].every(w => (weekCounts.get(w) || 0) >= MAX_FILES_PER_WEEK);
-  const isArchived = total >= MAX_FILES_PER_MONTH || allFourWeeksFull;
+  const { startWeek, endWeek, weeksInMonth } = getMonthWeekRange(year, month);
+  const allWeeksFull = Array.from({ length: weeksInMonth }, (_, i) => startWeek + i).every(w => (weekCounts.get(w) || 0) >= MAX_FILES_PER_WEEK);
+  const maxFilesThisMonth = getMonthCapacity(year, month);
+  const isArchived = total >= maxFilesThisMonth || allWeeksFull;
   const nextStatus = isArchived ? 'Archived' : 'Open';
   const prev = await run(
     sb.from('month_bin_archives').select('status,archived_at').eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month).maybeSingle()
@@ -336,8 +377,9 @@ export async function refreshMonthBinStatus(locationId, year, month, user = null
   }, { onConflict: 'location_id,archive_year,archive_month' }));
   if (isArchived && prev?.status !== 'Archived' && user) {
     const loc = await run(sb.from('storage_locations').select('zone,shelf,folder,track_type').eq('id', locationId).maybeSingle());
-    const binCode = formatBinCode(loc?.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
-    await addActivity(user, 'log_entry', 'Month BIN Auto-Archived', `${binCode} reached ${MAX_FILES_PER_MONTH}/${MAX_FILES_PER_MONTH} files and was automatically marked Archived.`, null, 'Archived');
+    const { startWeek, endWeek } = getMonthWeekRange(year, month);
+    const binCode = formatBinCode(loc?.track_type || 'Inbound', year, month, startWeek).replace(/W\d{2}$/, `W${String(startWeek).padStart(2, '0')}-${String(endWeek).padStart(2, '0')}`);
+    await addActivity(user, 'log_entry', 'Month BIN Auto-Archived', `${binCode} reached ${maxFilesThisMonth}/${maxFilesThisMonth} files and was automatically marked Archived.`, null, 'Archived');
   }
 }
 

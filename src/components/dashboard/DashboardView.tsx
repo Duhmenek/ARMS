@@ -63,23 +63,23 @@ export const DashboardView: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-10">
-      {/* 1. Top 4 KPI Summary Cards */}
+      {/* 1. Top 6 KPI Summary Cards - Responsive Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
-        {/* KPI 1: Transactions */}
+        {/* KPI 1: Archived */}
         <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
           <div className="flex items-start justify-between">
             <div>
               <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
-                TRANSACTIONS
+                ARCHIVED
               </div>
               <div className="text-3xl font-heading font-black tracking-tight text-slate-900 mt-1">
                 {kpiMetrics.transactions.toLocaleString()}
               </div>
               <div className="text-xs text-slate-500 mt-0.5">
-                Active files in scope
+                Filed in BINs and physically stored
               </div>
             </div>
-            <div className="w-10 h-10 rounded-xl bg-[#0A5C1D]/10 text-[#0A5C1D] flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0">
               <FileText className="w-5 h-5" />
             </div>
           </div>
@@ -119,7 +119,61 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
 
-        {/* KPI 3: Borrowed */}
+        {/* KPI 3: Pending for Posting */}
+        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
+                PENDING FOR POSTING
+              </div>
+              <div className="text-3xl font-heading font-black tracking-tight text-slate-900 mt-1">
+                {kpiMetrics.pendingForPosting}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                Pre-print forms ready for authority
+              </div>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center flex-shrink-0">
+              <FileText className="w-5 h-5" />
+            </div>
+          </div>
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-blue-700 bg-blue-50">
+              <TrendingUp className="w-3.5 h-3.5 mr-1" />
+              {kpiMetrics.pendingForPostingDelta}
+            </span>
+            <span className="text-[11px] text-slate-400">forms logged</span>
+          </div>
+        </div>
+
+        {/* KPI 4: Pending for Archive */}
+        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
+                PENDING FOR ARCHIVE
+              </div>
+              <div className="text-3xl font-heading font-black tracking-tight text-slate-900 mt-1">
+                {kpiMetrics.pendingForArchive}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                Posted forms awaiting physical filing
+              </div>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-600 flex items-center justify-center flex-shrink-0">
+              <FolderMinus className="w-5 h-5" />
+            </div>
+          </div>
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-purple-700 bg-purple-50">
+              <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
+              {kpiMetrics.pendingForArchiveDelta}
+            </span>
+            <span className="text-[11px] text-slate-400">filing progress</span>
+          </div>
+        </div>
+
+        {/* KPI 5: Borrowed */}
         <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
           <div className="flex items-start justify-between">
             <div>
@@ -146,7 +200,7 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
 
-        {/* KPI 4: Active Local Sessions */}
+        {/* KPI 6: Active Local Sessions */}
         <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
           <div className="flex items-start justify-between">
             <div>

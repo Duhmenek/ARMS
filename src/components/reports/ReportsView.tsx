@@ -48,7 +48,7 @@ export const ReportsView: React.FC = () => {
     }));
   }, [files]);
 
-  // Report 3: On-Time Encoding Compliance Data
+  // Report 3: On-Time Archiving Data
   const [complianceData, setComplianceData] = useState<{metric:string;target:string;actual:string;status:string}[]>([]);
   
   // Report 4: Storage Utilization - new data structure
@@ -172,7 +172,7 @@ export const ReportsView: React.FC = () => {
         `"${r.custodian}"`
       ]);
     } else if (activeReport === 'compliance') {
-      headers = ['Encoding SLA / Compliance Metric', 'SLA Target', 'Actual Performance', 'Status'];
+      headers = ['Archiving SLA / Compliance Metric', 'SLA Target', 'Actual Performance', 'Status'];
       rows = filteredComplianceData.map(c => [
         `"${c.metric}"`,
         `"${c.target}"`,
@@ -379,7 +379,7 @@ export const ReportsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Card 3: ON-TIME ENCODING COMPLIANCE */}
+        {/* Card 3: ON-TIME ARCHIVING */}
         <div
           onClick={() => setActiveReport('compliance')}
           className={`p-5 rounded-xl border cursor-pointer transition-all ${
@@ -397,10 +397,10 @@ export const ReportsView: React.FC = () => {
               </div>
               <div>
                 <h3 className="font-heading text-lg font-bold uppercase tracking-wider text-slate-900">
-                  ON-TIME ENCODING COMPLIANCE
+                  ON-TIME ARCHIVING
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Encoding turnaround metrics vs target SLAs
+                  Archiving turnaround metrics vs target SLAs
                 </p>
               </div>
             </div>
@@ -610,7 +610,7 @@ export const ReportsView: React.FC = () => {
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-700 uppercase font-bold">
                 <tr>
-                  <th className="px-3 py-2.5">Compliance & Encoding Standard</th>
+                  <th className="px-3 py-2.5">Compliance & Archiving Standard</th>
                   <th className="px-3 py-2.5">Target SLA</th>
                   <th className="px-3 py-2.5">Current Shift Performance</th>
                   <th className="px-3 py-2.5 text-right">Audit Status</th>
