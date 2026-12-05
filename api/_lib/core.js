@@ -1,0 +1,488 @@
+// Domain layer ported from server/index.js (SQLite) to Supabase/PostgREST.
+// Response shapes, validation messages, BIN logic and auth behavior are kept
+// byte-for-byte compatible with the Express implementation.
+import crypto from 'node:crypto';
+import { sb, run, nowStamp, todayStamp, uuid, hashToken } from './db.js';
+
+export const COOKIE = 'arms_session';
+export const SESSION_DAYS = Number(process.env.SESSION_DAYS || 1);
+export const DEFAULT_FOLDER_CAPACITY = Number(process.env.DEFAULT_FOLDER_CAPACITY || 28);
+export const MAX_FILES_PER_WEEK = 140;   // per week folder
+export const MAX_FILES_PER_MONTH = 560;  // 140 x 4
+export const MAX_FILES_PER_YEAR = 6720;  // 560 x 12
+
+export const uuidv4 = uuid;
+export { nowStamp, todayStamp, hashToken, run, sb };
+
+export const userView = user => ({ id: user.id, name: user.full_name, email: user.email, role: user.role, roleTitle: user.role_title, department: user.department, status: user.status || 'active' });
+
+// ---------------------------------------------------------------------------
+// Unique-code series (logCodeParts in server/db.js)
+// ---------------------------------------------------------------------------
+export function logCodeParts(date = new Date()) {
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  const utcDate = new Date(Date.UTC(year, month - 1, date.getDate()));
+  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - (utcDate.getUTCDay() || 7));
+  const weekYearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
+  const week = Math.ceil((((utcDate.getTime() - weekYearStart.getTime()) / 86400000) + 1) / 7);
+  const prefix = `${String(year % 100).padStart(2, '0')}${String(month).padStart(2, '0')}${String(week).padStart(2, '0')}`;
+  return { year, month, week, prefix };
+}
+
+export async function nextLogUniqueCode() {
+  const { year, month, week, prefix } = logCodeParts(new Date());
+  const code = await run(sb.rpc('next_log_unique_code', { p_year: year, p_month: month, p_week: week, p_prefix: prefix }));
+  return code;
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+export function readCookie(req, name = COOKIE) {
+  return (req.headers.cookie || '').split(';').map(v => v.trim()).find(v => v.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+export async function sessionUser(req) {
+  const token = readCookie(req);
+  if (!token) throw httpError(401, 'Authentication required');
+  const row = await run(sb.from('sessions').select('*, users(*)').eq('token_hash', hashToken(decodeURIComponent(token))).maybeSingle());
+  if (!row || new Date(row.expires_at) <= new Date()) {
+    if (row) await run(sb.from('sessions').delete().eq('id', row.id));
+    throw httpError(401, 'Session expired');
+  }
+  return { user: userView(row.users), sessionId: row.id };
+}
+
+export function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+// ---------------------------------------------------------------------------
+// Activity log
+// ---------------------------------------------------------------------------
+export async function addActivity(user, type, title, description, armsRef = null, badge = null) {
+  await run(sb.from('activity_logs').insert({
+    id: uuid(), type, title, description, arms_ref: armsRef,
+    user_name: user.name, user_email: user.email, user_id: user.id, status_badge: badge,
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Mappers (verbatim shapes from server/index.js)
+// ---------------------------------------------------------------------------
+const parseJson = (value, fallback) => { try { return JSON.parse(value); } catch { return fallback; } };
+const blankBatchRow = () => ({ batchCode: '', mfgDate: '', sap: '', plCoi: '', sledExp: '' });
+const blankBreakdown = () => ({ bagsPerPallet: '', palletsUsed: '', weightPerBag: '', totalQuantity: '' });
+
+export const mapLogEntry = row => {
+  const batches = parseJson(row.batch_details, { left: [], right: [] });
+  const breakdown = parseJson(row.breakdown_data, { left: {}, right: {} });
+  const normalizeRows = side => Array.from({ length: 3 }, (_, index) => ({ ...blankBatchRow(), ...(Array.isArray(batches?.[side]) ? batches[side][index] : {}) }));
+  const normalizeBreakdown = side => ({ ...blankBreakdown(), ...(breakdown?.[side] || {}) });
+  return {
+    id: row.id, uniqueCode: row.unique_code, transactionType: row.transaction_type, materialNumber: row.material_number,
+    locationId: row.storage_location_id || '',
+    materialDescription: row.material_description, date: row.gr_date, po: row.po, drInvNumber: row.dr_inv_number,
+    proNumber: row.pro_number, vamNumber: row.vam_number, plateNumber: row.plate_number, operator: row.operator,
+    destination: row.destination || '', shippingLine: row.shipping_line || '', trucker: row.trucker || '',
+    vanPlateNumber: row.van_plate_number || '', cyLocation: row.cy_location || '', vanType: row.van_type || 'WV',
+    sealNumber: row.seal_number || '', foNumber: row.fo_number || '', activityType: row.activity_type || 'STRIPPING/UNLOADING',
+    cargoType: row.cargo_type || '', checkedBy: row.checked_by || '', verifiedBy: row.verified_by || '', receivedBy: row.received_by || '',
+    vanTruckBefore: row.van_truck_before || '', vanTruckAfter: row.van_truck_after || '',
+    materialConditionCheck: row.material_condition_check || '', palletTruckCondition: row.pallet_truck_condition || '',
+    correctiveAction: row.corrective_action || '',
+    outboundTo: row.outbound_to || '', driver: row.driver || '', helper: row.helper || '',
+    siNumber: row.si_number || '', outboundNumber: row.outbound_number || '',
+    typeOfMovement: row.type_of_movement || 'OUTBOUND', startingTime: row.starting_time || '', timeFinished: row.time_finished || '',
+    itemRows: JSON.parse(row.item_rows || '[]'),
+    materialCondition: row.inspection_material_condition, truckCvCondition: row.inspection_truck_cv_condition,
+    noInfestation: row.inspection_no_infestation, truckCvOdor: row.inspection_truck_cv_odor, truckCvSeal: row.inspection_truck_cv_seal,
+    gateIn: row.delivery_truck_gate_in, unloadingStart: row.delivery_truck_unloading_start,
+    unloadingEnd: row.delivery_truck_unloading_end, dwellMinutes: row.delivery_truck_dwell_minutes,
+    batchDetails: { left: normalizeRows('left'), right: normalizeRows('right') },
+    breakdown: { left: normalizeBreakdown('left'), right: normalizeBreakdown('right') },
+    remarks: row.remarks || '', status: row.status || 'Pre-Print', createdBy: row.created_by_name || row.users?.full_name || '', createdAt: row.created_at,
+  };
+};
+
+/** Adds the `created_by_name` alias the Express SQL produced via JOIN users. */
+const normalizeLogEntry = row => mapLogEntry({ ...row, created_by_name: row.users?.full_name || '' });
+
+export const mapRequest = r => ({ id: r.id, transactionSeries: r.transaction_series, armsRef: r.arms_ref, fileId: r.record_id || '', familyName: r.family_name, givenName: r.given_name, designation: r.designation, purpose: r.purpose, requestDate: r.request_date, status: r.status, approvedBy: r.approved_by, approvedDate: r.approved_date });
+export const mapNotification = n => ({ id: n.id, title: n.title, message: n.message, transactionSeries: n.transaction_series || '', armsRef: n.arms_ref || '', status: n.status, isRead: Boolean(n.is_read), isStarred: Boolean(n.is_starred), createdAt: n.created_at, borrowRequestId: n.borrow_request_id, borrowerName: n.borrower_name, designation: n.designation, purpose: n.purpose });
+export const mapActivity = a => ({ id: a.id, type: a.type, title: a.title, description: a.description, armsRef: a.arms_ref, user: a.user_name, timestamp: new Date(a.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), statusBadge: a.status_badge, createdAt: a.created_at });
+
+const sortLineItems = items => [...(items || [])].sort((a, b) =>
+  (a.block_side || '').localeCompare(b.block_side || '') ||
+  ((a.row_number ?? 0) - (b.row_number ?? 0)) ||
+  (a.id || '').localeCompare(b.id || ''));
+
+/** Port of recordView(); row must carry PostgREST embeds:
+ *  storage_locations, record_batches, borrow_requests. */
+export const recordView = (row, archivedMap = new Map()) => ({
+  id: row.id, armsRef: row.arms_ref, transactionType: row.transaction_type, materialDoc: row.material_doc,
+  deliveryPo: row.delivery_po, grDate: row.gr_date, materialNumber: row.material_number, materialDescription: row.material_description || '',
+  vendorSiteNumber: row.vendor_site_number, vamNumber: row.vam_number, freightOrder: row.freight_order,
+  numPackages: row.num_packages, operator: row.operator, encoder: row.encoder, checker: row.checker,
+  plateNumber: row.plate_number,
+  location: {
+    id: row.location_id || row.storage_location_id || '',
+    zone: row.storage_locations?.zone || '', shelf: row.storage_locations?.shelf || '', folder: row.storage_locations?.folder || '',
+    code: row.location_code || '',
+  },
+  archiveYear: row.archive_year, archiveMonth: row.archive_month, archiveWeek: row.archive_week, fileSequence: row.file_sequence,
+  monthBinStatus: row.month_bin_status || 'Open', physicalStatus: row.physical_status || 'Stored',
+  physicalStaffName: row.physical_staff_name || '', physicalBorrowedAt: row.physical_borrowed_at || '', physicalReturnedAt: row.physical_returned_at || '',
+  physicalBorrowNotes: row.physical_borrow_notes || '',
+  retentionDate: row.retention_date, retentionStatus: row.retention_status, remarks: row.remarks,
+  lineItems: sortLineItems(row.record_batches).map(b => ({
+    id: b.id, batchCode: b.batch_code, prodDate: b.prod_date, expDate: b.exp_date,
+    quantity: b.quantity, blockSide: b.block_side, rowNumber: b.row_number, sap: b.sap, plCoi: b.pl_coi,
+  })),
+  archivedLogEntry: archivedMap.get(row.arms_ref),
+  borrowInfo: (() => {
+    const candidates = (row.borrow_requests || []).filter(r => r.status === 'Approved' || r.status === 'Returned');
+    const request = candidates.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))[0];
+    return request ? {
+      borrowerName: `${request.given_name} ${request.family_name}`, familyName: request.family_name, givenName: request.given_name,
+      designation: request.designation, purpose: request.purpose, requestDate: request.request_date,
+      approvedDate: request.approved_date || undefined, transactionSeries: request.transaction_series,
+      approvedBy: request.approved_by || undefined,
+    } : undefined;
+  })(),
+  status: row.status, custodian: row.custodian, assignedCustodian: row.assigned_custodian,
+  archiveStatus: row.archive_status || '',
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
+
+export const recordSelect = '*, storage_locations(id,zone,shelf,folder,track_type), record_batches(*), borrow_requests(*)';
+
+/** Batch-hydrates archived log entries for a list of record rows. */
+export async function hydrateRecords(rows) {
+  const refs = [...new Set(rows.map(r => r.arms_ref).filter(Boolean))];
+  const archivedMap = new Map();
+  if (refs.length) {
+    const archived = await run(
+      sb.from('log_entries').select('*, users(full_name)').in('unique_code', refs).eq('status', 'Archived')
+    );
+    for (const entry of archived || []) {
+      if (!archivedMap.has(entry.unique_code)) archivedMap.set(entry.unique_code, normalizeLogEntry(entry));
+    }
+  }
+  return rows.map(row => recordView(row, archivedMap));
+}
+
+// ---------------------------------------------------------------------------
+// BIN hierarchy: [INB|OUT]27[01-12]W[1-4], 140 files/week, 560/month, 6720/year
+// ---------------------------------------------------------------------------
+export const getTrackPrefix = trackType => (trackType === 'Outbound' ? 'OUT' : 'INB');
+
+export function formatBinCode(trackType, year, month, week) {
+  const prefix = getTrackPrefix(trackType);
+  const yearStr = String(year).slice(-2);
+  const monthStr = String(month).padStart(2, '0');
+  return `${prefix}${yearStr}${monthStr}W${week}`;
+}
+
+export function formatSlotLabel(location, year, month, week, sequence) {
+  if (!location) return 'Unassigned BIN';
+  const binCode = formatBinCode(location.track_type || 'Inbound', year, month, week);
+  return `${binCode} -> Slot ${String(sequence || 1).padStart(3, '0')}`;
+}
+
+export function monthLabel(year, month) {
+  return new Date(Number(year), Number(month) - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
+}
+
+export async function listStorageLocations(yearInput, monthInput, trackType) {
+  const now = new Date();
+  const year = Number(yearInput) || now.getFullYear();
+  const month = Number(monthInput) || (now.getMonth() + 1);
+
+  let query = sb.from('storage_locations').select('*');
+  if (trackType) query = query.eq('track_type', trackType);
+  const locations = await run(query.order('track_type').order('zone').order('shelf').order('folder'));
+
+  const archives = await run(
+    sb.from('month_bin_archives').select('location_id,status').eq('archive_year', year).eq('archive_month', month)
+  );
+  const archiveMap = new Map(archives.map(a => [a.location_id, a.status]));
+
+  const recs = await run(
+    sb.from('records').select('location_id,archive_week').eq('archive_year', year).eq('archive_month', month)
+  );
+  const counts = new Map();
+  for (const r of recs) {
+    if (!r.location_id) continue;
+    const entry = counts.get(r.location_id) || { month: 0, weeks: { 1: 0, 2: 0, 3: 0, 4: 0 } };
+    entry.month += 1;
+    if (r.archive_week >= 1 && r.archive_week <= 4) entry.weeks[r.archive_week] += 1;
+    counts.set(r.location_id, entry);
+  }
+
+  return locations.map(location => {
+    const monthCount = counts.get(location.id)?.month || 0;
+    const isArchived = archiveMap.get(location.id) === 'Archived' || monthCount >= MAX_FILES_PER_MONTH;
+    return {
+      id: location.id,
+      zone: location.zone,
+      shelf: location.shelf,
+      folder: location.folder,
+      track_type: location.track_type || 'Inbound',
+      max_capacity: location.max_capacity,
+      year,
+      month,
+      monthCount,
+      monthStatus: isArchived ? 'Archived' : 'Open',
+      available: !isArchived,
+      weekCounts: {
+        1: counts.get(location.id)?.weeks[1] || 0,
+        2: counts.get(location.id)?.weeks[2] || 0,
+        3: counts.get(location.id)?.weeks[3] || 0,
+        4: counts.get(location.id)?.weeks[4] || 0,
+      },
+      maxFilesPerWeek: MAX_FILES_PER_WEEK,
+      maxFilesPerMonth: MAX_FILES_PER_MONTH,
+      binCode: formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4'),
+    };
+  });
+}
+
+export async function allocateMonthSlot(locationId, excludeId = '', options = {}) {
+  if (!locationId) throw httpError(400, 'Select a BIN before archiving this file');
+  const location = await run(sb.from('storage_locations').select('id, track_type').eq('id', locationId).maybeSingle());
+  if (!location) throw httpError(400, 'Selected BIN no longer exists');
+
+  const now = new Date();
+  const year = options.year ? Number(options.year) : now.getFullYear();
+  const month = options.month ? Number(options.month) : (now.getMonth() + 1);
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) throw httpError(400, 'Invalid archive year');
+  if (!Number.isInteger(month) || month < 1 || month > 12) throw httpError(400, 'Invalid archive month');
+
+  const rows = await run(
+    sb.from('records').select('id,archive_week,file_sequence,physical_status,arms_ref')
+      .eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month).neq('id', excludeId)
+  );
+  const archiveRow = await run(
+    sb.from('month_bin_archives').select('status').eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month).maybeSingle()
+  );
+  if (rows.length >= MAX_FILES_PER_MONTH || archiveRow?.status === 'Archived') {
+    const binCode = formatBinCode(location.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
+    throw httpError(400, `${binCode} is Archived (${MAX_FILES_PER_MONTH} / ${MAX_FILES_PER_MONTH} files) and sealed against new insertions.`);
+  }
+  const hasWeek = options.week !== undefined && options.week !== null && options.week !== '';
+  if (hasWeek) {
+    const week = Number(options.week);
+    if (!Number.isInteger(week) || week < 1 || week > 4) throw httpError(400, 'Week folder must be between Week 1 and Week 4');
+    const weekRows = rows.filter(row => row.archive_week === week);
+    if (weekRows.length >= MAX_FILES_PER_WEEK) {
+      const binCode = formatBinCode(location.track_type || 'Inbound', year, month, week);
+      throw httpError(400, `${binCode} is full (${MAX_FILES_PER_WEEK} / ${MAX_FILES_PER_WEEK} files). Maximum ${MAX_FILES_PER_WEEK} files allowed per Week folder.`);
+    }
+    const used = new Set(weekRows.map(row => row.file_sequence));
+    const hasSeq = options.sequence !== undefined && options.sequence !== null && options.sequence !== '';
+    if (hasSeq) {
+      const sequence = Number(options.sequence);
+      if (!Number.isInteger(sequence) || sequence < 1 || sequence > MAX_FILES_PER_WEEK) throw httpError(400, `File slot must be between 1 and ${MAX_FILES_PER_WEEK}`);
+      if (used.has(sequence)) {
+        const occupant = weekRows.find(row => row.file_sequence === sequence);
+        throw httpError(400,
+          occupant?.physical_status === 'Borrowed'
+            ? `Slot ${String(sequence).padStart(3, '0')} in ${formatBinCode(location.track_type || 'Inbound', year, month, week)} is locked by borrowed file ${occupant.arms_ref} and cannot be overwritten.`
+            : `Slot ${String(sequence).padStart(3, '0')} in ${formatBinCode(location.track_type || 'Inbound', year, month, week)} is already occupied by ${occupant?.arms_ref || 'another file'}.`
+        );
+      }
+      return { year, month, week, sequence };
+    }
+    for (let sequence = 1; sequence <= MAX_FILES_PER_WEEK; sequence++) {
+      if (!used.has(sequence)) return { year, month, week, sequence };
+    }
+    throw httpError(400, `Week ${week} in ${monthLabel(year, month)} is full (${MAX_FILES_PER_WEEK} / ${MAX_FILES_PER_WEEK} files).`);
+  }
+  for (let week = 1; week <= 4; week++) {
+    const weekRows = rows.filter(row => row.archive_week === week);
+    if (weekRows.length >= MAX_FILES_PER_WEEK) continue;
+    const used = new Set(weekRows.map(row => row.file_sequence));
+    for (let sequence = 1; sequence <= MAX_FILES_PER_WEEK; sequence++) {
+      if (!used.has(sequence)) return { year, month, week, sequence };
+    }
+  }
+  throw httpError(400, `All four weeks in ${monthLabel(year, month)} BIN are full (${MAX_FILES_PER_MONTH} / ${MAX_FILES_PER_MONTH} files).`);
+}
+
+export async function refreshMonthBinStatus(locationId, year, month, user = null) {
+  if (!locationId || !year || !month) return;
+  const rows = await run(
+    sb.from('records').select('archive_week').eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month)
+  );
+  const weekCounts = new Map();
+  for (const r of rows) weekCounts.set(r.archive_week, (weekCounts.get(r.archive_week) || 0) + 1);
+  const total = rows.length;
+  const allFourWeeksFull = [1, 2, 3, 4].every(w => (weekCounts.get(w) || 0) >= MAX_FILES_PER_WEEK);
+  const isArchived = total >= MAX_FILES_PER_MONTH || allFourWeeksFull;
+  const nextStatus = isArchived ? 'Archived' : 'Open';
+  const prev = await run(
+    sb.from('month_bin_archives').select('status,archived_at').eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month).maybeSingle()
+  );
+  await run(sb.from('records').update({ month_bin_status: nextStatus })
+    .eq('location_id', locationId).eq('archive_year', year).eq('archive_month', month));
+  await run(sb.from('month_bin_archives').upsert({
+    location_id: locationId, archive_year: year, archive_month: month,
+    status: nextStatus, file_count: total,
+    archived_at: isArchived ? (prev?.archived_at || nowStamp()) : null,
+  }, { onConflict: 'location_id,archive_year,archive_month' }));
+  if (isArchived && prev?.status !== 'Archived' && user) {
+    const loc = await run(sb.from('storage_locations').select('zone,shelf,folder,track_type').eq('id', locationId).maybeSingle());
+    const binCode = formatBinCode(loc?.track_type || 'Inbound', year, month, 1).replace(/W\d$/, 'W1-W4');
+    await addActivity(user, 'log_entry', 'Month BIN Auto-Archived', `${binCode} reached ${MAX_FILES_PER_MONTH}/${MAX_FILES_PER_MONTH} files and was automatically marked Archived.`, null, 'Archived');
+  }
+}
+
+export async function generateArmsRef(transactionType) {
+  const categories = [
+    [/IFT/i, 'IB', 'IFT'], [/local.*(delivery|resupply)/i, 'IB', 'LOC'],
+    [/outbound|dispatch/i, 'OB', 'DIS'], [/scrap/i, 'SC', 'SCR'],
+    [/inventory|cycle/i, 'INV', 'CYC'],
+  ];
+  const category = categories.find(([pattern]) => pattern.test(String(transactionType)));
+  const [prefix, code] = category ? category.slice(1) : ['OT', 'OTH'];
+  const year = new Date().getFullYear();
+  const start = `${prefix}${year}-${code}`;
+  const existing = await run(
+    sb.from('records').select('arms_ref').like('arms_ref', `${start}%`).order('arms_ref', { ascending: false }).limit(1).maybeSingle()
+  );
+  const next = existing ? (Number(existing.arms_ref.slice(start.length)) || 0) + 1 : 1;
+  return `${start}${String(next).padStart(3, '0')}`;
+}
+
+export async function upsertLocation(location, capacity = DEFAULT_FOLDER_CAPACITY, updateCapacity = false) {
+  const zone = String(location?.zone || '').trim();
+  const shelf = String(location?.shelf || '').trim();
+  const folder = String(location?.folder || '').trim();
+  const track_type = String(location?.track_type || 'Inbound').trim();
+  if (!zone || !shelf || !folder) throw httpError(400, 'Zone, shelf, and folder are required');
+  if (!['Inbound', 'Outbound'].includes(track_type)) throw httpError(400, 'track_type must be Inbound or Outbound');
+  const existing = await run(
+    sb.from('storage_locations').select('id').eq('zone', zone).eq('shelf', shelf).eq('folder', folder).maybeSingle()
+  );
+  if (existing) {
+    if (updateCapacity) await run(sb.from('storage_locations').update({ max_capacity: Math.max(1, Number(capacity) || 1) }).eq('id', existing.id));
+    return existing.id;
+  }
+  const id = uuid();
+  await run(sb.from('storage_locations').insert({
+    id, zone, shelf, folder,
+    max_capacity: Math.max(1, Number(capacity) || DEFAULT_FOLDER_CAPACITY),
+    track_type,
+  }));
+  return id;
+}
+
+/** Port of saveRecord(): create/update a records row + line items + BIN status. */
+export async function saveRecord(input, user, id = uuid()) {
+  if (!['Inbound', 'Outbound'].includes(input.transactionType)) throw httpError(400, 'Transaction must be Inbound or Outbound');
+  input.armsRef ||= await generateArmsRef(input.transactionType);
+  const prior = await run(sb.from('records').select('*').eq('id', id).maybeSingle());
+  const locationId = input.locationId || (prior?.location_id && !input.location?.zone ? prior.location_id : (input.location?.zone && input.location?.shelf && input.location?.folder ? await upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY) : ''));
+  if (!locationId) throw httpError(400, 'Select a configured BIN before publishing this record');
+  const location = await run(sb.from('storage_locations').select('*').eq('id', locationId).maybeSingle());
+  if (!location) throw httpError(400, 'Select a configured BIN');
+  const reqYear = input.archiveYear !== undefined && input.archiveYear !== '' ? Number(input.archiveYear) : undefined;
+  const reqMonth = input.archiveMonth !== undefined && input.archiveMonth !== '' ? Number(input.archiveMonth) : undefined;
+  const reqWeek = input.archiveWeek !== undefined && input.archiveWeek !== '' ? Number(input.archiveWeek) : undefined;
+  const reqSeq = input.fileSequence !== undefined && input.fileSequence !== '' ? Number(input.fileSequence) : undefined;
+  if (prior?.physical_status === 'Borrowed') {
+    const slotChanged = prior.location_id !== locationId ||
+      (reqYear !== undefined && reqYear !== prior.archive_year) ||
+      (reqMonth !== undefined && reqMonth !== prior.archive_month) ||
+      (reqWeek !== undefined && reqWeek !== prior.archive_week) ||
+      (reqSeq !== undefined && reqSeq !== prior.file_sequence);
+    if (slotChanged) throw httpError(400, 'A borrowed file must be returned before its BIN or slot can be changed');
+  }
+  const sameSlot = prior && prior.location_id === locationId && prior.archive_year && prior.archive_month && prior.archive_week && prior.file_sequence &&
+    (reqYear === undefined || reqYear === prior.archive_year) &&
+    (reqMonth === undefined || reqMonth === prior.archive_month) &&
+    (reqWeek === undefined || reqWeek === prior.archive_week) &&
+    (reqSeq === undefined || reqSeq === prior.file_sequence);
+  const slot = sameSlot
+    ? { year: prior.archive_year, month: prior.archive_month, week: prior.archive_week, sequence: prior.file_sequence }
+    : await allocateMonthSlot(locationId, id, { year: reqYear, month: reqMonth, week: reqWeek, sequence: reqSeq });
+  const locationCode = `${location.zone}-${location.shelf}-${location.folder}`;
+  const payload = {
+    arms_ref: input.armsRef, transaction_type: input.transactionType,
+    material_doc: input.materialDoc || '', delivery_po: input.deliveryPo || '', gr_date: input.grDate || '',
+    material_number: input.materialNumber || '', material_description: input.materialDescription || '',
+    vendor_site_number: input.vendorSiteNumber || '', vendor_site_no: input.vendorSiteNumber || '',
+    vam_number: input.vamNumber || '', freight_order: input.freightOrder || '',
+    num_packages: Number(input.numPackages) || 0, operator: input.operator || '',
+    encoder: input.encoder || user.name, checker: input.checker || '', plate_number: input.plateNumber || '',
+    location_id: locationId, location_code: locationCode,
+    retention_date: input.retentionDate || '', retention_status: input.retentionStatus || 'Active',
+    remarks: input.remarks || '', status: input.status || 'Available',
+    assigned_custodian: input.assignedCustodian || user.name,
+    custodian: input.custodian || input.assignedCustodian || user.name,
+    archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,
+    updated_at: nowStamp(),
+  };
+  if (prior) {
+    await run(sb.from('records').update(payload).eq('id', id));
+    await run(sb.from('record_batches').delete().eq('record_id', id));
+  } else {
+    await run(sb.from('records').insert({ id, ...payload }));
+  }
+  for (const batch of input.lineItems || []) {
+    await run(sb.from('record_batches').insert({
+      id: uuid(), record_id: id, batch_code: batch.batchCode || '', prod_date: batch.prodDate || '',
+      exp_date: batch.expDate || '', quantity: batch.quantity || '',
+    }));
+  }
+  if (prior?.location_id && prior.archive_year && prior.archive_month) {
+    await refreshMonthBinStatus(prior.location_id, prior.archive_year, prior.archive_month, user);
+  }
+  await refreshMonthBinStatus(locationId, slot.year, slot.month, user);
+  return id;
+}
+
+// ---------------------------------------------------------------------------
+// Material master import (importMaterialsFromXlsx in server/db.js)
+// ---------------------------------------------------------------------------
+export async function importMaterialsFromXlsx() {
+  const xlsxModule = await import('xlsx');
+  const xlsx = xlsxModule.default || xlsxModule;
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  const candidates = [
+    path.resolve(here, '..', 'assets', 'NPI SKUs.xlsx'),
+    path.resolve(here, '..', '..', '..', 'data', 'NPI SKUs.xlsx'),
+    path.resolve('./data/NPI SKUs.xlsx'),
+  ];
+  const xlsxPath = candidates.find(p => fs.existsSync(p));
+  if (!xlsxPath) return 0;
+  const workbook = xlsx.readFile(xlsxPath);
+  const sheet = workbook.Sheets['SKUs'] || workbook.Sheets[workbook.SheetNames[0]];
+  const rows = xlsx.utils.sheet_to_json(sheet, { header: 1 });
+  let count = 0;
+  for (const row of rows) {
+    const material = String(row[3] || '').trim();
+    const description = String(row[4] || '').trim();
+    if (!material || !description || material.toLowerCase() === 'material') continue;
+    await run(sb.from('material_master').upsert(
+      { material_number: material, material_description: description },
+      { onConflict: 'material_number' }
+    ));
+    await run(sb.from('dropdown_options').upsert(
+      { id: uuid(), category: 'material_number', value: material, paired_value: description },
+      { onConflict: 'category,value' }
+    ));
+    await run(sb.from('dropdown_options').upsert(
+      { id: uuid(), category: 'material_description', value: description, paired_value: material },
+      { onConflict: 'category,value' }
+    ));
+    count++;
+  }
+  return count;
+}
