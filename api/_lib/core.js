@@ -1,4 +1,4 @@
-// Domain layer ported from server/index.js (SQLite) to Supabase/PostgREST.
+﻿// Domain layer ported from server/index.js (SQLite) to Supabase/PostgREST.
 // Response shapes, validation messages, BIN logic and auth behavior are kept
 // byte-for-byte compatible with the Express implementation.
 import crypto from 'node:crypto';
@@ -486,3 +486,6 @@ export async function importMaterialsFromXlsx() {
   }
   return count;
 }
+
+export { uuid };
+
