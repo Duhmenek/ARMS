@@ -4,7 +4,7 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import {
-  sb, run, nowStamp, todayStamp, uuid, hashToken,
+  sb, run, nowStamp, todayStamp, uuid, hashToken, supabaseEnvStatus,
   COOKIE, SESSION_DAYS, DEFAULT_FOLDER_CAPACITY,
   MAX_FILES_PER_WEEK, MAX_FILES_PER_MONTH, MAX_FILES_PER_YEAR,
   sessionUser, readCookie, addActivity, httpError,
@@ -85,8 +85,15 @@ async function handleLogin(req, res) {
     const source = requestSource(req);
     const prior = loginAttempts.get(source) || { count: 0, until: 0 };
     if (prior.until > Date.now() && prior.count >= 10) return json(res, 429, { error: 'Too many sign-in attempts. Try again later.' });
-    const byUsername = await run(sb.from('users').select('*').eq('username', username).maybeSingle());
-    const user = byUsername || await run(sb.from('users').select('*').eq('email', username).maybeSingle());
+    if (!username) return json(res, 400, { error: 'Username is required' });
+    // Match the typed identifier against either column in one query:
+    // 'admin.adsiait.com' hits username, 'admin.adsiait.com@local' hits email.
+    const orValue = value => `"${String(value).replace(/"/g, '""')}"`;
+    const user = await run(
+      sb.from('users').select('*')
+        .or(`username.eq.${orValue(username)},email.eq.${orValue(username)}`)
+        .maybeSingle()
+    );
     if (!user || !['active', 'approved'].includes(user.status || 'active') || !bcrypt.compareSync(password, user.password_hash)) {
       const count = prior.until > Date.now() ? prior.count + 1 : 1;
       loginAttempts.set(source, { count, until: Date.now() + 15 * 60 * 1000 });
@@ -103,7 +110,9 @@ async function handleLogin(req, res) {
     json(res, 200, { user: userView(user) });
   } catch (error) {
     console.error('Login failed:', error?.stack || error);
-    json(res, 500, { error: 'Login failed due to a server error. Please try again.' });
+    // Surface the real cause (missing env vars, unreachable database, missing
+    // table, ...) so the UI never shows a generic "server error" again.
+    json(res, 500, { error: error?.message || 'Login failed due to a server error. Please try again.' });
   }
 }
 
@@ -131,8 +140,12 @@ export default async function handler(req, res) {
     // === Health ===
     if (method === 'GET' && parts[0] === 'health' && parts.length === 1) {
       const { count, error } = await sb.from('users').select('id', { count: 'exact', head: true });
-      if (error) throw new Error(error.message);
-      return json(res, 200, { ok: true, setupRequired: (count || 0) === 0 });
+      return json(res, 200, {
+        ok: !error,
+        setupRequired: !error && (count || 0) === 0,
+        env: supabaseEnvStatus(),
+        database: error ? error.message : 'ok',
+      });
     }
 
     // === Session ===

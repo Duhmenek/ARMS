@@ -2,7 +2,7 @@
 // Response shapes, validation messages, BIN logic and auth behavior are kept
 // byte-for-byte compatible with the Express implementation.
 import crypto from 'node:crypto';
-import { sb, run, nowStamp, todayStamp, uuid, hashToken } from './db.js';
+import { sb, run, nowStamp, todayStamp, uuid, hashToken, supabaseEnvStatus } from './db.js';
 
 export const COOKIE = 'arms_session';
 export const SESSION_DAYS = Number(process.env.SESSION_DAYS || 1);
@@ -12,7 +12,7 @@ export const MAX_FILES_PER_MONTH = 560;  // 140 x 4
 export const MAX_FILES_PER_YEAR = 6720;  // 560 x 12
 
 export const uuidv4 = uuid;
-export { nowStamp, todayStamp, hashToken, run, sb };
+export { nowStamp, todayStamp, hashToken, run, sb, supabaseEnvStatus };
 
 export const userView = user => ({ id: user.id, name: user.full_name, email: user.email, role: user.role, roleTitle: user.role_title, department: user.department, status: user.status || 'active' });
 
