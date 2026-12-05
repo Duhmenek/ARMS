@@ -468,7 +468,13 @@ export default async function handler(req, res) {
             gr_date: String(input.date || '').trim(), po: String(input.po || '').trim(),
             dr_inv_number: String(input.drInvNumber || '').trim(), pro_number: String(input.proNumber || '').trim(),
             vam_number: String(input.vamNumber || '').trim(), plate_number: String(input.plateNumber || '').trim(),
-            operator: '', created_by: auth.user.id,
+            operator: '',
+            checked_by: String(input.checkedBy || '').trim(),
+            verified_by: String(input.verifiedBy || '').trim(),
+            received_by: String(input.receivedBy || '').trim(),
+            approved_by: String(input.approvedBy || '').trim(),
+            prepared_by: String(input.preparedBy || '').trim(),
+            created_by: auth.user.id,
           }));
         } else {
           await run(sb.from('log_entries').insert({
@@ -509,6 +515,8 @@ export default async function handler(req, res) {
             counted_checked_by: String(input.countedCheckedBy || '').trim(),
             loaded_by: String(input.loadedBy || '').trim(),
             validated_by: String(input.validatedBy || '').trim(),
+            prepared_by: String(input.preparedBy || '').trim(),
+            approved_by: String(input.approvedBy || '').trim(),
             created_by: auth.user.id,
           }));
         }

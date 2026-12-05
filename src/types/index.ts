@@ -268,6 +268,16 @@ export interface LogEntryCompletionInput {
   archiveYear?: number;
   archiveMonth?: number;
   archiveWeek?: number;
+  // Inbound fields
+  date?: string;
+  vamNumber?: string;
+  materialNumber?: string;
+  materialDescription?: string;
+  drInvNumber?: string;
+  proNumber?: string;
+  plateNumber?: string;
+  operator?: string;
+  po?: string;
   materialCondition: 'OK' | 'NOT OK' | '';
   truckCvCondition: 'OK' | 'NOT OK' | '';
   noInfestation: 'OK' | 'NOT OK' | '';
@@ -276,13 +286,17 @@ export interface LogEntryCompletionInput {
   gateIn: string;
   unloadingStart: string;
   unloadingEnd: string;
+  dwellMinutes?: number;
   batchDetails: { left: LogEntryBatchRow[]; right: LogEntryBatchRow[] };
   breakdown: { left: LogEntryBreakdown; right: LogEntryBreakdown };
   remarks: string;
+  checkedBy?: string;
+  verifiedBy?: string;
+  receivedBy?: string;
+  approvedBy?: string;
   // Outbound fields (ADSIA Activity Report ALI-LFS-OPS-25-008 REV 00)
   destination?: string;           // DESTINATION
   shippingLine?: string;          // SHIPPING LINE
-  date?: string;                  // DATE
   trucker?: string;               // TRUCKER
   vanPlateNumber?: string;        // VAN/PLATE NUMBER
   cyLocation?: string;            // CY LOCATION
@@ -292,10 +306,6 @@ export interface LogEntryCompletionInput {
   activityType?: 'STRIPPING/UNLOADING' | 'PUTAWAY' | 'ISSUANCE' | 'DISPATCH';  // Activity radio
   cargoType?: string;             // CARGO TYPE dropdown
   preparedBy?: string;            // PREPARED BY
-  checkedBy?: string;             // CHECKED BY
-  approvedBy?: string;            // APPROVED BY
-  verifiedBy?: string;            // VERIFIED BY
-  receivedBy?: string;            // RECEIVED BY
   // Checklist fields
   vanTruckBefore?: 'OK' | 'NOT OK' | '';
   vanTruckAfter?: 'OK' | 'NOT OK' | '';
@@ -316,14 +326,10 @@ export interface LogEntryCompletionInput {
   validatedBy?: string;             // VALIDATED BY
   // Legacy fields (keeping for backward compatibility)
   outboundTo?: string;
-  proNumber?: string;
   driver?: string;
   helper?: string;
-  plateNumber?: string;
-  drInvNumber?: string;
   siNumber?: string;
   outboundNumber?: string;
-  po?: string;
   typeOfMovement?: string;
   startingTime?: string;
   timeFinished?: string;

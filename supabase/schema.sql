@@ -207,7 +207,9 @@ CREATE TABLE IF NOT EXISTS log_entries (
   picked_by text NOT NULL DEFAULT '',
   counted_checked_by text NOT NULL DEFAULT '',
   loaded_by text NOT NULL DEFAULT '',
-  validated_by text NOT NULL DEFAULT ''
+  validated_by text NOT NULL DEFAULT '',
+  prepared_by text NOT NULL DEFAULT '',
+  approved_by text NOT NULL DEFAULT ''
 );
 
 -- ------------------------------------------------------- borrow_requests ----

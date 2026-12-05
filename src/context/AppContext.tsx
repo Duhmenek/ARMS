@@ -3,7 +3,7 @@ import { api, json, errorMessage } from '../services/api';
 import { FileRecord, NotificationItem, DailyLogCount, LogEntry, LogEntryCreateInput, LogEntryCompletionInput, ActivityItem, ActiveUserPresence, User, BorrowRequest, StorageLocationOption } from '../types';
 
 interface AppContextType {
-  currentUser: User | null; isAuthenticated: boolean; authLoading: boolean; authError: string | null;
+  currentUser: User | null; isAuthenticated: boolean; authLoading: boolean; authError: string | null; authChecking: boolean;
   clearAuthError: () => void; login: (username: string, password?: string) => Promise<void>;
   logout: () => Promise<void>; resetPassword: (email: string) => Promise<void>;
   activeTab: string; setActiveTab: (tab: string) => void; sidebarOpen: boolean;
@@ -30,6 +30,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   const [currentUser,setCurrentUser]=useState<User|null>(null);
   const [authLoading,setAuthLoading]=useState(true);
   const [authError,setAuthError]=useState<string|null>(null);
+  const [authChecking,setAuthChecking]=useState(true);
   const [activeTab,setActiveTab]=useState('dashboard');
   const [sidebarOpen,setSidebarOpen]=useState(true);
   const [toastMessage,setToastMessage]=useState<string|null>(null);
@@ -59,7 +60,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
 
   useEffect(()=>{
     let mounted=true;
-    api<{user:User}>('/session').then(data=>{if(mounted)setCurrentUser(data.user);}).catch(()=>{}).finally(()=>{if(mounted)setAuthLoading(false);});
+    api<{user:User}>('/session').then(data=>{if(mounted){setCurrentUser(data.user);setAuthChecking(false);}}).catch(()=>{if(mounted)setAuthChecking(false);}).finally(()=>{if(mounted)setAuthLoading(false);});
     return ()=>{mounted=false;};
   },[]);
   useEffect(()=>{
@@ -76,7 +77,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
     try{const data=await api<{user:User}>('/login',json('POST',{username,password}));setCurrentUser(data.user);setAuthError(null);await refreshData();}
     catch(error){setAuthError(errorMessage(error) || 'Local sign in failed');throw error;}
   };
-  const logout=async()=>{try{await api('/logout',json('POST'));}finally{setCurrentUser(null);setFiles([]);setBorrowRequests([]);setStorageLocations([]);setNotifications([]);setDailyLogs([]);setLogEntries([]);setActivities([]);setActiveUsers([]);}};
+  const logout=async()=>{try{await api('/logout',json('POST'));}finally{setCurrentUser(null);setAuthChecking(false);setFiles([]);setBorrowRequests([]);setStorageLocations([]);setNotifications([]);setDailyLogs([]);setLogEntries([]);setActivities([]);setActiveUsers([]);}};
   const resetPassword=async(_email:string)=>{throw new Error('Password resets are managed locally by your ARMS administrator.');};
   const addFileRecord=async(data:any):Promise<FileRecord>=>{const record=await api<FileRecord>('/private/records',json('POST',data));await refreshData();showToast(`Record ${record.armsRef} published successfully`);return record;};
   const updateFileRecord=async(id:string,updates:Partial<FileRecord>)=>{const existing=files.find(file=>file.id===id);if(!existing)throw new Error('Record not found');await api(`/private/records/${encodeURIComponent(id)}`,json('PUT',{...existing,...updates}));await refreshData();};
@@ -103,7 +104,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   const pendingForArchive=logEntries.filter(entry=>entry.status==='Posted').length;
   const transactions=files.filter(file=>file.archiveStatus==='Archived').length;
   const kpiMetrics={transactions,pendingForLog,pendingForPosting,pendingForArchive,borrowed,activeUsers:activeUsers.length,transactionsDelta:'Live local data',pendingForLogDelta:'Live local data',pendingForPostingDelta:'Live local data',pendingForArchiveDelta:'Live local data',borrowedDelta:'Live local data',activeUsersDelta:`${activeUsers.length} online`};
-  const value:AppContextType={currentUser,isAuthenticated:!!currentUser,authLoading,authError,clearAuthError,login,logout,resetPassword,activeTab,setActiveTab,sidebarOpen,setSidebarOpen,files,borrowRequests,storageLocations,refreshStorageLocations,addFileRecord,updateFileRecord,deleteFileRecord,deleteLogEntry,returnBorrowedFile,markPhysicalBorrowed,markPhysicalReturned,submitBorrowRequest,approveBorrowRequest,rejectBorrowRequest,notifications,unreadCount:notifications.filter(n=>!n.isRead).length,markNotificationRead,markAllNotificationsRead,toggleStarNotification,logEntries,createLogEntry,archiveLogEntry,deleteNotification,dailyLogs,addDailyLog,activities,activeUsers,kpiMetrics,toastMessage,showToast};
+  const value:AppContextType={currentUser,isAuthenticated:!!currentUser,authLoading,authError,authChecking,clearAuthError,login,logout,resetPassword,activeTab,setActiveTab,sidebarOpen,setSidebarOpen,files,borrowRequests,storageLocations,refreshStorageLocations,addFileRecord,updateFileRecord,deleteFileRecord,deleteLogEntry,returnBorrowedFile,markPhysicalBorrowed,markPhysicalReturned,submitBorrowRequest,approveBorrowRequest,rejectBorrowRequest,notifications,unreadCount:notifications.filter(n=>!n.isRead).length,markNotificationRead,markAllNotificationsRead,toggleStarNotification,logEntries,createLogEntry,archiveLogEntry,deleteNotification,dailyLogs,addDailyLog,activities,activeUsers,kpiMetrics,toastMessage,showToast};
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 export const useApp=()=>{const context=useContext(AppContext);if(!context)throw new Error('useApp must be used within an AppProvider');return context;};

@@ -8,7 +8,7 @@ import { db, logCodeParts, importMaterialsFromXlsx } from './db.js';
 const app = express();
 app.set('trust proxy', 'loopback');
 const PORT = Number(process.env.PORT || 3000);
-const SESSION_DAYS = Number(process.env.SESSION_DAYS || 1);
+const SESSION_DAYS = Number(process.env.SESSION_DAYS || 30);
 const DEFAULT_FOLDER_CAPACITY = Number(process.env.DEFAULT_FOLDER_CAPACITY || 28);
 const COOKIE = 'arms_session';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -614,8 +614,10 @@ app.post('/api/private/log-entries', (req,res) => {
     
     if (transactionType === "Inbound") {
       db.prepare("INSERT INTO log_entries"
-        + "(id,unique_code,storage_location_id,transaction_type,material_number,material_description,gr_date,po,dr_inv_number,pro_number,vam_number,plate_number,operator,inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,created_by)"
-        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        + "(id,unique_code,storage_location_id,transaction_type,material_number,material_description,gr_date,po,dr_inv_number,pro_number,vam_number,plate_number,operator,"
+        + "checked_by,verified_by,received_by,approved_by,prepared_by,"
+        + "inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,created_by)"
+        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .run(id, uniqueCode, locationId, transactionType,
           String(input.materialNumber || "").trim(),
           String(input.materialDescription || "").trim(),
@@ -626,6 +628,11 @@ app.post('/api/private/log-entries', (req,res) => {
           String(input.vamNumber || "").trim(),
           String(input.plateNumber || "").trim(),
           "", // operator is empty for Inbound
+          String(input.checkedBy || "").trim(),
+          String(input.verifiedBy || "").trim(),
+          String(input.receivedBy || "").trim(),
+          String(input.approvedBy || "").trim(),
+          String(input.preparedBy || "").trim(),
           null, null, null, null, null, null, null, null, null, req.user.id);
     } else {
       // Outbound - use column names matching DB schema
@@ -636,8 +643,8 @@ app.post('/api/private/log-entries', (req,res) => {
         + "inspection_material_condition,inspection_truck_cv_condition,inspection_no_infestation,inspection_truck_cv_odor,inspection_truck_cv_seal,"
         + "delivery_truck_gate_in,delivery_truck_unloading_start,delivery_truck_unloading_end,delivery_truck_dwell_minutes,"
         + "loading_time_s,loading_time_f,trucker_rep,trucker_rep_date,trucker_rep_time,"
-        + "picked_by,counted_checked_by,loaded_by,validated_by,created_by)"
-        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        + "picked_by,counted_checked_by,loaded_by,validated_by,prepared_by,approved_by,created_by)"
+        + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .run(id, uniqueCode, locationId, transactionType,
           String(input.materialNumber || "").trim(),
           String(input.materialDescription || "").trim(),
@@ -680,6 +687,8 @@ app.post('/api/private/log-entries', (req,res) => {
           String(input.countedCheckedBy || "").trim(),
           String(input.loadedBy || "").trim(),
           String(input.validatedBy || "").trim(),
+          String(input.preparedBy || "").trim(),
+          String(input.approvedBy || "").trim(),
           req.user.id);
     }
     

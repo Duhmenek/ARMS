@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { sb, run, nowStamp, todayStamp, uuid, hashToken, supabaseEnvStatus } from './db.js';
 
 export const COOKIE = 'arms_session';
-export const SESSION_DAYS = Number(process.env.SESSION_DAYS || 1);
+export const SESSION_DAYS = Number(process.env.SESSION_DAYS || 30);
 export const DEFAULT_FOLDER_CAPACITY = Number(process.env.DEFAULT_FOLDER_CAPACITY || 28);
 export const MAX_FILES_PER_WEEK = 140;   // per week folder (continuous calendar weeks, 52 per year)
 
@@ -135,6 +135,11 @@ export const mapLogEntry = row => {
     batchDetails: { left: normalizeRows('left'), right: normalizeRows('right') },
     breakdown: { left: normalizeBreakdown('left'), right: normalizeBreakdown('right') },
     remarks: row.remarks || '', status: row.status || 'Pre-Print', createdBy: row.created_by_name || row.users?.full_name || '', createdAt: row.created_at,
+    // Additional Outbound signatory fields
+    preparedBy: row.prepared_by || '', approvedBy: row.approved_by || '',
+    loadingTimeS: row.loading_time_s || '', loadingTimeF: row.loading_time_f || '',
+    truckerRep: row.trucker_rep || '', truckerRepDate: row.trucker_rep_date || '', truckerRepTime: row.trucker_rep_time || '',
+    pickedBy: row.picked_by || '', countedCheckedBy: row.counted_checked_by || '', loadedBy: row.loaded_by || '', validatedBy: row.validated_by || '',
   };
 };
 
