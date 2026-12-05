@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { errorMessage } from '../../services/api';
 
 export const LoginView: React.FC = () => {
   const { login, resetPassword, authLoading, authError, clearAuthError } = useApp();
@@ -56,7 +57,7 @@ export const LoginView: React.FC = () => {
           )}
           {authError && (
             <div className="mb-5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 leading-snug">
-              {authError}
+              {errorMessage(authError) || 'Sign in failed. Please try again.'}
             </div>
           )}
 

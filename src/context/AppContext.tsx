@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, json } from '../services/api';
+import { api, json, errorMessage } from '../services/api';
 import { FileRecord, NotificationItem, DailyLogCount, LogEntry, LogEntryCreateInput, LogEntryCompletionInput, ActivityItem, ActiveUserPresence, User, BorrowRequest, StorageLocationOption } from '../types';
 
 interface AppContextType {
@@ -74,7 +74,7 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
 
   const login=async(username:string,password='')=>{
     try{const data=await api<{user:User}>('/login',json('POST',{username,password}));setCurrentUser(data.user);setAuthError(null);await refreshData();}
-    catch(error){const message=error instanceof Error?error.message:'Local sign in failed';setAuthError(message);throw error;}
+    catch(error){setAuthError(errorMessage(error) || 'Local sign in failed');throw error;}
   };
   const logout=async()=>{try{await api('/logout',json('POST'));}finally{setCurrentUser(null);setFiles([]);setBorrowRequests([]);setStorageLocations([]);setNotifications([]);setDailyLogs([]);setLogEntries([]);setActivities([]);setActiveUsers([]);}};
   const resetPassword=async(_email:string)=>{throw new Error('Password resets are managed locally by your ARMS administrator.');};
