@@ -62,6 +62,10 @@ const categoryConfig: Record<DrillDownCategory, {
   },
 };
 
+// Normalize status for case-insensitive, trimmed comparison
+const normalizeStatus = (status: string): string => status.trim().toLowerCase();
+const isStatus = (status: string, target: string): boolean => normalizeStatus(status) === normalizeStatus(target);
+
 export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = ({ 
   isOpen, 
   onClose, 
@@ -85,13 +89,15 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<any>(null);
 
-  // Filter and search logic per category
+  // Filter and search logic per category - STRICT PER-CARD DATA ISOLATION
+  // Each category uses its own dedicated data source and filter logic matching KPI computation exactly
   const filteredData = useMemo(() => {
     const query = searchQuery.toLowerCase().trim();
     
     switch (activeCategory) {
       case 'archived': {
-        let data = files.filter(f => f.archiveStatus === 'Archived');
+        // KPI: files.filter(file => file.archiveStatus === 'Archived').length
+        let data = files.filter(f => isStatus(f.archiveStatus ?? '', 'Archived'));
         if (query) {
           data = data.filter(f => 
             f.armsRef.toLowerCase().includes(query) ||
@@ -104,11 +110,12 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
         return data;
       }
       case 'pendingForLog': {
-        // Show unlogged intake items from daily logs
+        // KPI: dailyLogs[0]?.inbound + outbound + scrap + inventory
+        // Show unlogged intake items from daily logs (latest log only)
         const latestLog = dailyLogs[0];
         if (!latestLog) return [];
         
-        // Create virtual items from daily log counts
+        // Create virtual items from daily log counts - matching KPI aggregation
         const items: any[] = [];
         if (latestLog.inbound > 0) {
           for (let i = 0; i < latestLog.inbound; i++) {
@@ -168,7 +175,8 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
         return items;
       }
       case 'pendingForPosting': {
-        let data = logEntries.filter(e => e.status === 'Pre-Print');
+        // KPI: logEntries.filter(entry => entry.status === 'Pre-Print').length
+        let data = logEntries.filter(e => isStatus(e.status, 'Pre-Print'));
         if (query) {
           data = data.filter(e => 
             e.uniqueCode.toLowerCase().includes(query) ||
@@ -181,7 +189,8 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
         return data;
       }
       case 'pendingForArchive': {
-        let data = logEntries.filter(e => e.status === 'Posted');
+        // KPI: logEntries.filter(entry => entry.status === 'Posted').length
+        let data = logEntries.filter(e => isStatus(e.status, 'Posted'));
         if (query) {
           data = data.filter(e => 
             e.uniqueCode.toLowerCase().includes(query) ||
@@ -194,30 +203,24 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
         return data;
       }
       case 'borrowed': {
-        let data = borrowRequests.filter(b => b.status === 'Approved' || b.status === 'Pending');
+        // KPI: files.filter(file => file.status === 'Borrowed' || file.physicalStatus === 'Borrowed').length
+        // CRITICAL FIX: Use FileRecord (files) not BorrowRequest - matches KPI computation exactly
+        let data = files.filter(f => isStatus(f.status, 'Borrowed') || isStatus(f.physicalStatus ?? '', 'Borrowed'));
         if (query) {
-          data = data.filter(b => 
-            b.armsRef.toLowerCase().includes(query) ||
-            b.familyName.toLowerCase().includes(query) ||
-            b.givenName.toLowerCase().includes(query) ||
-            b.designation.toLowerCase().includes(query) ||
-            b.transactionSeries.toLowerCase().includes(query)
+          data = data.filter(f => 
+            f.armsRef.toLowerCase().includes(query) ||
+            f.materialDescription?.toLowerCase().includes(query) ||
+            f.transactionType.toLowerCase().includes(query) ||
+            f.location?.code.toLowerCase().includes(query) ||
+            f.location?.shelf.toLowerCase().includes(query)
           );
         }
         return data;
       }
       case 'activeUsers': {
+        // KPI: activeUsers.length (from context, populated by sessions API)
+        // Use exact same source - no extra currentUser injection
         let data: any[] = [...activeUsers];
-        // Include current user if they exist and aren't already in activeUsers
-        if (currentUser && !activeUsers.some(u => u.userId === currentUser.id)) {
-          data.unshift({
-            userId: currentUser.id,
-            name: currentUser.name,
-            email: currentUser.email,
-            role: currentUser.roleTitle,
-            onlineAt: new Date().toISOString()
-          });
-        }
         if (query) {
           data = data.filter(u => 
             u.name.toLowerCase().includes(query) ||
@@ -408,38 +411,36 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
     </tr>
   );
 
-  const renderBorrowedRow = (request: BorrowRequest) => (
+  const renderBorrowedRow = (file: FileRecord) => (
     <tr className="hover:bg-slate-50 transition-colors">
-      <td className="px-4 py-3 text-sm font-mono text-slate-700">{request.armsRef}</td>
-      <td className="px-4 py-3 text-sm text-slate-900">{request.familyName}, {request.givenName}</td>
-      <td className="px-4 py-3 text-sm text-slate-600">{request.designation}</td>
-      <td className="px-4 py-3 text-sm text-slate-500">{request.requestDate}</td>
+      <td className="px-4 py-3 text-sm font-mono text-slate-700">{file.armsRef}</td>
+      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{file.materialDescription || file.materialNumber}</td>
+      <td className="px-4 py-3 text-sm text-slate-600">{file.transactionType}</td>
+      <td className="px-4 py-3 text-sm text-slate-500">{file.createdAt?.slice(0, 10)}</td>
       <td className="px-4 py-3 text-sm">
         <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-          request.status === 'Approved' ? 'bg-emerald-100 text-emerald-700' : 
-          request.status === 'Pending' ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'
+          isStatus(file.physicalStatus ?? '', 'Borrowed') ? 'bg-rose-100 text-rose-700' : 
+          isStatus(file.status, 'Borrowed') ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'
         }`}>
-          {request.status}
+          {file.physicalStatus || file.status}
         </span>
       </td>
       <td className="px-4 py-3 text-sm">
         <div className="flex items-center space-x-2">
-          {request.status === 'Approved' && (
-            <button 
-              onClick={() => handleReturnBorrowed(request)}
-              className="text-emerald-600 hover:text-emerald-800 font-medium text-sm px-3 py-1.5 rounded bg-emerald-50 hover:bg-emerald-100 transition-colors"
-            >
-              Return
-            </button>
-          )}
-          {request.status === 'Pending' && (
-            <button 
-              onClick={() => handleApproveBorrow(request)}
-              className="text-blue-600 hover:text-blue-800 font-medium text-sm px-3 py-1.5 rounded bg-blue-50 hover:bg-blue-100 transition-colors"
-            >
-              Approve
-            </button>
-          )}
+          <button 
+            onClick={() => handleViewFile(file)}
+            className="text-rose-600 hover:text-rose-800 p-1.5 rounded hover:bg-rose-50 transition-colors"
+            title="View details"
+          >
+            <Eye className="w-4 h-4" />
+          </button>
+          <button 
+            onClick={() => handlePrintFile(file)}
+            className="text-slate-600 hover:text-slate-800 p-1.5 rounded hover:bg-slate-100 transition-colors"
+            title="Print"
+          >
+            <Printer className="w-4 h-4" />
+          </button>
         </div>
       </td>
     </tr>
@@ -487,7 +488,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
       case 'pendingForArchive':
         return filteredData.map((entry: LogEntry) => renderPendingForArchiveRow(entry));
       case 'borrowed':
-        return filteredData.map((request: BorrowRequest) => renderBorrowedRow(request));
+        return filteredData.map((file: FileRecord) => renderBorrowedRow(file));
       case 'activeUsers':
         return filteredData.map((user: any) => renderActiveUsersRow(user));
     }
@@ -543,11 +544,11 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
         return (
           <>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Document Code</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Borrower Name</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Designation</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Request Date</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Material / Details</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Type</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Date</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Status</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Action</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Actions</th>
           </>
         );
       case 'activeUsers':
