@@ -27,7 +27,11 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = body?.error ?? body;
-    throw new Error(errorMessage(detail) || errorMessage(body) || `Request failed (${response.status})`);
+    const error = new Error(errorMessage(detail) || errorMessage(body) || `Request failed (${response.status})`);
+    // Carry the HTTP status so callers can distinguish an explicit 401
+    // (session truly invalid) from a network/server failure (session unknown).
+    (error as Error & { status?: number }).status = response.status;
+    throw error;
   }
   return body as T;
 }

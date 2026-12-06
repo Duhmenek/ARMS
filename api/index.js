@@ -152,6 +152,16 @@ export default async function handler(req, res) {
     // === Session ===
     if (method === 'GET' && parts[0] === 'session' && parts.length === 1) {
       await run(sb.from('sessions').update({ last_seen_at: nowStamp() }).eq('id', auth.sessionId));
+      // Sliding expiry: while the session is still valid, extend it once less
+      // than half of SESSION_DAYS remains, and re-issue the cookie with a fresh
+      // Max-Age so active users are never logged out mid-usage.
+      const renewWindow = SESSION_DAYS * 86400000 / 2;
+      if (!auth.expiresAt || new Date(auth.expiresAt).getTime() < Date.now() + renewWindow) {
+        const expires = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
+        await run(sb.from('sessions').update({ expires_at: expires }).eq('id', auth.sessionId));
+        const token = readCookie(req);
+        if (token) res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${isSecureRequest(req) ? '; Secure' : ''}`);
+      }
       return json(res, 200, { user: auth.user });
     }
 

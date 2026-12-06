@@ -95,7 +95,7 @@ const sessionUser = (req, res, next) => {
     if (row) db.prepare('DELETE FROM sessions WHERE id=?').run(row.session_id);
     return res.status(401).json({ error:'Session expired' });
   }
-  req.user = userView(row); req.sessionId = row.session_id;
+  req.user = userView(row); req.sessionId = row.session_id; req.sessionExpiresAt = row.expires_at;
   next();
 };
 const managementOnly = (req, res, next) => ['management','admin'].includes(req.user.role) ? next() : res.status(403).json({ error:'Management role required' });
@@ -418,6 +418,16 @@ app.get('/api/health', (_req,res) => {
 });
 app.get('/api/session', (req,res,next) => sessionUser(req,res,() => {
   db.prepare('UPDATE sessions SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?').run(req.sessionId);
+  // Sliding expiry: while the session is still valid, extend it once less than
+  // half of SESSION_DAYS remains, and re-issue the cookie with a fresh Max-Age
+  // so active users are never logged out mid-usage.
+  const renewWindow = SESSION_DAYS * 86400000 / 2;
+  if (!req.sessionExpiresAt || new Date(req.sessionExpiresAt).getTime() < Date.now() + renewWindow) {
+    const expires = new Date(Date.now() + SESSION_DAYS * 86400000).toISOString();
+    db.prepare('UPDATE sessions SET expires_at=? WHERE id=?').run(expires, req.sessionId);
+    const token = req.headers.cookie?.split(';').map(v => v.trim()).find(v => v.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+    if (token) res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS*86400}${req.secure?'; Secure':''}`);
+  }
   res.json({ user:req.user });
 }));
 app.get('/api/storage-locations', (req,res) => {

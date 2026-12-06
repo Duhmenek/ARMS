@@ -81,7 +81,7 @@ export async function sessionUser(req) {
     if (row) await run(sb.from('sessions').delete().eq('id', row.id));
     throw httpError(401, 'Session expired');
   }
-  return { user: userView(row.users), sessionId: row.id };
+  return { user: userView(row.users), sessionId: row.id, expiresAt: row.expires_at };
 }
 
 export function httpError(status, message) {

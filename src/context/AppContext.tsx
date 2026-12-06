@@ -26,8 +26,28 @@ interface AppContextType {
 interface LocalData { user:User; records:FileRecord[]; requests:BorrowRequest[]; notifications:NotificationItem[]; dailyLogs:DailyLogCount[]; logEntries:LogEntry[]; activities:ActivityItem[]; activeUsers:ActiveUserPresence[]; storageLocations?:StorageLocationOption[] }
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+// Persistent profile mirror so a browser refresh never falls back to the Login
+// screen while /session revalidates in the background. Cleared ONLY on an
+// explicit logout click or an explicit HTTP 401 from the session check.
+const CACHED_USER_KEY = 'arms_cached_user';
+const readCachedUser = (): User | null => {
+  try {
+    const raw = window.localStorage.getItem(CACHED_USER_KEY);
+    if (!raw) return null;
+    const user = JSON.parse(raw) as User;
+    return user && typeof user.id === 'string' ? user : null;
+  } catch { return null; }
+};
+const writeCachedUser = (user: User | null) => {
+  try {
+    if (user) window.localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    else window.localStorage.removeItem(CACHED_USER_KEY);
+  } catch { /* storage unavailable (private mode) - session cookie still works */ }
+};
+
 export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) => {
-  const [currentUser,setCurrentUser]=useState<User|null>(null);
+  // Hydrate from the cached profile immediately; /session revalidates below.
+  const [currentUser,setCurrentUser]=useState<User|null>(()=>readCachedUser());
   const [authLoading,setAuthLoading]=useState(true);
   const [authError,setAuthError]=useState<string|null>(null);
   const [authChecking,setAuthChecking]=useState(true);
@@ -60,7 +80,17 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
 
   useEffect(()=>{
     let mounted=true;
-    api<{user:User}>('/session').then(data=>{if(mounted){setCurrentUser(data.user);setAuthChecking(false);}}).catch(()=>{if(mounted)setAuthChecking(false);}).finally(()=>{if(mounted)setAuthLoading(false);});
+    api<{user:User}>('/session').then(data=>{
+      if(!mounted)return;
+      setCurrentUser(data.user);writeCachedUser(data.user);setAuthChecking(false);
+    }).catch((error)=>{
+      if(!mounted)return;
+      // Only an explicit HTTP 401 means the session is really gone. Network
+      // errors and 5xx keep the cached profile so a refresh or a brief outage
+      // never logs anyone out.
+      if((error as {status?:number})?.status===401){writeCachedUser(null);setCurrentUser(null);}
+      setAuthChecking(false);
+    }).finally(()=>{if(mounted)setAuthLoading(false);});
     return ()=>{mounted=false;};
   },[]);
   useEffect(()=>{
@@ -74,10 +104,10 @@ export const AppProvider: React.FC<{children:React.ReactNode}> = ({children}) =>
   },[currentUser?.id,refreshData]);
 
   const login=async(username:string,password='')=>{
-    try{const data=await api<{user:User}>('/login',json('POST',{username,password}));setCurrentUser(data.user);setAuthError(null);await refreshData();}
+    try{const data=await api<{user:User}>('/login',json('POST',{username,password}));setCurrentUser(data.user);writeCachedUser(data.user);setAuthError(null);await refreshData();}
     catch(error){setAuthError(errorMessage(error) || 'Local sign in failed');throw error;}
   };
-  const logout=async()=>{try{await api('/logout',json('POST'));}finally{setCurrentUser(null);setAuthChecking(false);setFiles([]);setBorrowRequests([]);setStorageLocations([]);setNotifications([]);setDailyLogs([]);setLogEntries([]);setActivities([]);setActiveUsers([]);}};
+  const logout=async()=>{try{await api('/logout',json('POST'));}finally{writeCachedUser(null);setCurrentUser(null);setAuthChecking(false);setFiles([]);setBorrowRequests([]);setStorageLocations([]);setNotifications([]);setDailyLogs([]);setLogEntries([]);setActivities([]);setActiveUsers([]);}};
   const resetPassword=async(_email:string)=>{throw new Error('Password resets are managed locally by your ARMS administrator.');};
   const addFileRecord=async(data:any):Promise<FileRecord>=>{const record=await api<FileRecord>('/private/records',json('POST',data));await refreshData();showToast(`Record ${record.armsRef} published successfully`);return record;};
   const updateFileRecord=async(id:string,updates:Partial<FileRecord>)=>{const existing=files.find(file=>file.id===id);if(!existing)throw new Error('Record not found');await api(`/private/records/${encodeURIComponent(id)}`,json('PUT',{...existing,...updates}));await refreshData();};
