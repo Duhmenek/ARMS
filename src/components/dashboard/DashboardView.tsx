@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { DashboardDrillDownModal } from './DashboardDrillDownModal';
 import {
   FileText,
   Clock,
@@ -16,11 +17,20 @@ import {
   Calendar,
   LogIn,
   LogOut,
-  Radio
+  Radio,
+  ChevronRight,
+  ExternalLink
 } from 'lucide-react';
 
 export const DashboardView: React.FC = () => {
   const { kpiMetrics, activities, activeUsers, files, borrowRequests, setActiveTab, currentUser } = useApp();
+  const [drillDownOpen, setDrillDownOpen] = useState(false);
+  const [drillDownCategory, setDrillDownCategory] = useState<'archived' | 'pendingForLog' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers'>('archived');
+
+  const openDrillDown = (category: typeof drillDownCategory) => {
+    setDrillDownCategory(category);
+    setDrillDownOpen(true);
+  };
   const categoryColors = ['#0A5C1D', '#1B8A2F', '#2FA848', '#A8E0A8', '#222222'];
   const categoryCounts = new Map<string, number>();
   files.forEach(file => categoryCounts.set(file.transactionType, (categoryCounts.get(file.transactionType) || 0) + 1));
@@ -62,11 +72,16 @@ export const DashboardView: React.FC = () => {
   const donutCircumference = 2 * Math.PI * donutRadius;
 
   return (
-    <div className="space-y-6 pb-10">
+    <>
+      <div className="space-y-6 pb-10">
       {/* 1. Top 6 KPI Summary Cards - Responsive Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
         {/* KPI 1: Archived */}
-        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+        <button
+          onClick={() => openDrillDown('archived')}
+          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-emerald-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent group"
+          aria-label={`View ${kpiMetrics.transactions} archived files`}
+        >
           <div className="flex items-start justify-between">
             <div>
               <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -79,7 +94,7 @@ export const DashboardView: React.FC = () => {
                 Filed in BINs and physically stored
               </div>
             </div>
-            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
               <FileText className="w-5 h-5" />
             </div>
           </div>
@@ -88,12 +103,19 @@ export const DashboardView: React.FC = () => {
               <TrendingUp className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.transactionsDelta}
             </span>
-            <span className="text-[11px] text-slate-400">vs last cycle</span>
+            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-emerald-600 transition-colors">
+              <span className="text-[11px]">View files</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* KPI 2: Pending for Log */}
-        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+        <button
+          onClick={() => openDrillDown('pendingForLog')}
+          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-amber-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent group"
+          aria-label={`View ${kpiMetrics.pendingForLog} items pending for log`}
+        >
           <div className="flex items-start justify-between">
             <div>
               <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -106,7 +128,7 @@ export const DashboardView: React.FC = () => {
                 Requires organization
               </div>
             </div>
-            <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
               <Clock className="w-5 h-5" />
             </div>
           </div>
@@ -115,12 +137,19 @@ export const DashboardView: React.FC = () => {
               <TrendingDown className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.pendingForLogDelta}
             </span>
-            <span className="text-[11px] text-slate-400">organization speed</span>
+            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-amber-600 transition-colors">
+              <span className="text-[11px]">View items</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* KPI 3: Pending for Posting */}
-        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+        <button
+          onClick={() => openDrillDown('pendingForPosting')}
+          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-blue-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent group"
+          aria-label={`View ${kpiMetrics.pendingForPosting} forms pending for posting`}
+        >
           <div className="flex items-start justify-between">
             <div>
               <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -133,7 +162,7 @@ export const DashboardView: React.FC = () => {
                 Pre-print forms ready for authority
               </div>
             </div>
-            <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
               <FileText className="w-5 h-5" />
             </div>
           </div>
@@ -142,12 +171,19 @@ export const DashboardView: React.FC = () => {
               <TrendingUp className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.pendingForPostingDelta}
             </span>
-            <span className="text-[11px] text-slate-400">forms logged</span>
+            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-blue-600 transition-colors">
+              <span className="text-[11px]">View forms</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* KPI 4: Pending for Archive */}
-        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+        <button
+          onClick={() => openDrillDown('pendingForArchive')}
+          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-purple-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent group"
+          aria-label={`View ${kpiMetrics.pendingForArchive} forms pending for archive`}
+        >
           <div className="flex items-start justify-between">
             <div>
               <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -160,7 +196,7 @@ export const DashboardView: React.FC = () => {
                 Posted forms awaiting physical filing
               </div>
             </div>
-            <div className="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-600 flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-600 flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
               <FolderMinus className="w-5 h-5" />
             </div>
           </div>
@@ -169,12 +205,19 @@ export const DashboardView: React.FC = () => {
               <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.pendingForArchiveDelta}
             </span>
-            <span className="text-[11px] text-slate-400">filing progress</span>
+            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-purple-600 transition-colors">
+              <span className="text-[11px]">View forms</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* KPI 5: Borrowed */}
-        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+        <button
+          onClick={() => openDrillDown('borrowed')}
+          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-rose-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-transparent group"
+          aria-label={`View ${kpiMetrics.borrowed} borrowed files`}
+        >
           <div className="flex items-start justify-between">
             <div>
               <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -187,7 +230,7 @@ export const DashboardView: React.FC = () => {
                 Files requested for borrow
               </div>
             </div>
-            <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-600 flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-600 flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
               <FolderMinus className="w-5 h-5" />
             </div>
           </div>
@@ -196,12 +239,19 @@ export const DashboardView: React.FC = () => {
               <TrendingUp className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.borrowedDelta}
             </span>
-            <span className="text-[11px] text-slate-400">audit requisitions</span>
+            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-rose-600 transition-colors">
+              <span className="text-[11px]">View files</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
 
         {/* KPI 6: Active Local Sessions */}
-        <div className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md transition-shadow">
+        <button
+          onClick={() => openDrillDown('activeUsers')}
+          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-[#A8E0A8] transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1B8A2F] focus:border-transparent group"
+          aria-label={`View ${kpiMetrics.activeUsers} active users`}
+        >
           <div className="flex items-start justify-between">
             <div>
               <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -214,7 +264,7 @@ export const DashboardView: React.FC = () => {
                 Staff in live session
               </div>
             </div>
-            <div className="w-10 h-10 rounded-xl bg-[#1B8A2F]/10 text-[#1B8A2F] flex items-center justify-center flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#1B8A2F]/10 text-[#1B8A2F] flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
               <Users className="w-5 h-5" />
             </div>
           </div>
@@ -223,9 +273,12 @@ export const DashboardView: React.FC = () => {
               <Radio className="w-3 h-3 mr-1 text-emerald-600 animate-pulse" />
               {kpiMetrics.activeUsersDelta}
             </span>
-            <span className="text-[11px] text-slate-400">Local sessions</span>
+            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-[#0A5C1D] transition-colors">
+              <span className="text-[11px]">View users</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
           </div>
-        </div>
+        </button>
       </div>
 
       {/* 2. Middle Row Charts */}
@@ -697,5 +750,13 @@ export const DashboardView: React.FC = () => {
         </div>
       </div>
     </div>
+    
+    {/* Drill-down Modal */}
+    <DashboardDrillDownModal
+      isOpen={drillDownOpen}
+      onClose={() => setDrillDownOpen(false)}
+      initialCategory={drillDownCategory}
+    />
+    </>
   );
 };
