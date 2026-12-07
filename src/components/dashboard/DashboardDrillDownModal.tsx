@@ -1,7 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { FileRecord, BorrowRequest, LogEntry, ActiveUserPresence, User } from '../../types';
-import { Search, X, ChevronRight, Eye, Printer, Edit2, Archive, ExternalLink, FolderOpen, CheckCircle2, AlertCircle, Clock, UserCheck, Truck, Package, FileText, Users, ShieldCheck, ArrowRight, MoreHorizontal, Filter } from 'lucide-react';
+import { Search, X, Eye, Printer, Edit2, FolderOpen, Clock, Truck, FileText, Users, ArrowLeft } from 'lucide-react';
 
 type DrillDownCategory = 'archived' | 'pendingForLog' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers';
 
@@ -88,6 +88,16 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   const [activeCategory, setActiveCategory] = useState<DrillDownCategory>(initialCategory);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<any>(null);
+
+  // With the section switcher tabs removed, the ONLY way a category is selected
+  // is the `initialCategory` prop passed by the clicked Dashboard KPI card.
+  // Re-sync on every open so each card always drills into its own section only.
+  useEffect(() => {
+    if (isOpen) {
+      setActiveCategory(initialCategory);
+      setSearchQuery('');
+    }
+  }, [isOpen, initialCategory]);
 
   // Filter and search logic per category - STRICT PER-CARD DATA ISOLATION
   // Each category uses its own dedicated data source and filter logic matching KPI computation exactly
@@ -580,55 +590,53 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
       {/* Modal */}
       <div className="relative w-full max-w-7xl mx-auto mt-10 mb-10 p-4">
         <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-          {/* Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between p-5 sm:p-6 border-b border-slate-100">
-            <div className="flex items-center space-x-4 mb-4 sm:mb-0">
+          {/* Header - single focused section only (no section switcher tabs):
+              clicked KPI card's title + exact item count badge + search + close */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-5 sm:p-6 border-b border-slate-100">
+            <div className="flex items-center space-x-4 min-w-0">
               <div className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 ${config.bgColor}`}>
                 {config.icon}
               </div>
-              <div>
-                <h2 id="modal-title" className="font-heading text-xl font-bold text-slate-900">{config.title}</h2>
+              <div className="min-w-0">
+                <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
+                  <h2 id="modal-title" className="font-heading text-xl font-bold text-slate-900 uppercase tracking-wide">
+                    {config.title}
+                  </h2>
+                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${config.bgColor} ${config.color}`}>
+                    {filteredData.length} {filteredData.length === 1 ? 'item' : 'items'}
+                  </span>
+                </div>
                 <p className="text-sm text-slate-500 mt-0.5">{config.subtitle}</p>
               </div>
             </div>
-            
-            {/* Category Tabs */}
-            <div className="flex items-center space-x-1 bg-slate-100 rounded-xl p-1 w-full sm:w-auto">
-              {(['archived', 'pendingForLog', 'pendingForPosting', 'pendingForArchive', 'borrowed', 'activeUsers'] as DrillDownCategory[]).map(cat => (
-                <button
-                  key={cat}
-                  onClick={() => { setActiveCategory(cat); setSearchQuery(''); }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 whitespace-nowrap ${
-                    activeCategory === cat 
-                      ? 'bg-white text-slate-900 shadow-sm' 
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200'
-                  }`}
-                >
-                  {categoryConfig[cat].title}
-                </button>
-              ))}
-            </div>
-            
-            <button
-              onClick={onClose}
-              className="p-2 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors ml-4 sm:ml-0 flex-shrink-0"
-              aria-label="Close modal"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
 
-          {/* Search Bar */}
-          <div className="p-5 sm:p-6 border-b border-slate-100">
-            <div className="relative max-w-xl">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Search ${config.title.toLowerCase()} by code, material, type...`}
-                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
-              />
+            <div className="flex items-center gap-3 w-full lg:w-auto flex-shrink-0">
+              {/* Search input scoped to this section only */}
+              <div className="relative flex-1 lg:w-72 lg:flex-none">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={`Search ${config.title.toLowerCase()}...`}
+                  className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                />
+              </div>
+              {/* Close / Back to Dashboard */}
+              <button
+                onClick={onClose}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 transition-colors flex-shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back to Dashboard</span>
+              </button>
+              <button
+                onClick={onClose}
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors flex-shrink-0"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
 
