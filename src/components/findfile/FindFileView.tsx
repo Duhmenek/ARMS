@@ -243,8 +243,8 @@ export const FindFileView: React.FC = () => {
       const monthStr = String(month).padStart(2, '0');
       
       // Inbound months
-      const inboundLocation = storageLocations.find(l => 
-        l.track_type === 'Inbound' && l.shelf === `Inbound Shelf ${monthStr}` && l.folder === 'Week 1'
+      const inboundLocation = storageLocations.find(l =>
+        l.track_type === 'Inbound' && l.shelf === `Inbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Inbound', 2027, month)
       );
       const inboundFiles = files.filter(f => 
         f.location.trackType === 'Inbound' && f.archiveYear === 2027 && f.archiveMonth === month
@@ -298,8 +298,8 @@ export const FindFileView: React.FC = () => {
       });
 
       // Outbound months
-      const outboundLocation = storageLocations.find(l => 
-        l.track_type === 'Outbound' && l.shelf === `Outbound Shelf ${monthStr}` && l.folder === 'Week 1'
+      const outboundLocation = storageLocations.find(l =>
+        l.track_type === 'Outbound' && l.shelf === `Outbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Outbound', 2027, month)
       );
       const outboundFiles = files.filter(f => 
         f.location.trackType === 'Outbound' && f.archiveYear === 2027 && f.archiveMonth === month
@@ -796,7 +796,7 @@ export const FindFileView: React.FC = () => {
                       />
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>{folder.binCode} · 4 Weeks · Max {folder.maxFilesPerWeek} / week</span>
+                      <span>{folder.binCode} · {folder.weeks?.length || 4} Weeks · Max {folder.maxFilesPerWeek} / week</span>
                       {folder.borrowedCount > 0 && (
                         <span className="font-bold text-rose-600">
                           {folder.borrowedCount} Borrowed

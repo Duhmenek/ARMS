@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
 import { ReportType } from '../../types';
 import { api } from '../../services/api';
+import { getMonthWeekRange } from '../common/utils';
 import {
   DownloadCloud,
   Calendar,
@@ -180,7 +181,11 @@ export const ReportsView: React.FC = () => {
         `"${c.status}"`
       ]);
     } else if (activeReport === 'storage') {
-      headers = ['Track', 'Zone', 'Shelf', 'Folder/BIN', 'BIN Code', 'Capacity', 'Occupied', 'Remaining', 'Status', 'Occupancy %', 'Week 1', 'Week 2', 'Week 3', 'Week 4', 'Month Count', 'Month Status'];
+      // Week columns follow the month's real (continuous) week range —
+      // months can span W13-W17 etc. and have 4 or 5 weeks.
+      const { startWeek, endWeek } = getMonthWeekRange(storageFilters.year, storageFilters.month);
+      const weekHeaders = Array.from({ length: endWeek - startWeek + 1 }, (_, i) => `Week ${startWeek + i}`);
+      headers = ['Track', 'Zone', 'Shelf', 'Folder/BIN', 'BIN Code', 'Capacity', 'Occupied', 'Remaining', 'Status', 'Occupancy %', ...weekHeaders, 'Month Count', 'Month Status'];
       rows = (storageReport?.locations || []).map(location=>[
         `"${location.track_type}"`,
         `"${location.zone}"`,
@@ -192,10 +197,7 @@ export const ReportsView: React.FC = () => {
         `"${location.remaining}"`,
         `"${location.status}"`,
         `"${location.occupancyPercent}%"`,
-        `"${location.weekCounts?.[1] || 0}"`,
-        `"${location.weekCounts?.[2] || 0}"`,
-        `"${location.weekCounts?.[3] || 0}"`,
-        `"${location.weekCounts?.[4] || 0}"`,
+        ...Array.from({ length: endWeek - startWeek + 1 }, (_, i) => `"${location.weekCounts?.[startWeek + i] || 0}"`),
         `"${location.monthCount ?? 0} / ${location.maxFilesPerMonth || 560}"`,
         `"${location.monthStatus || 'Open'}"`
       ]);
@@ -837,10 +839,12 @@ export const ReportsView: React.FC = () => {
                         <th className="px-3 py-2">Remaining</th>
                         <th className="px-3 py-2">Status</th>
                         <th className="px-3 py-2">Occupancy %</th>
-                        <th className="px-3 py-2">Week 1</th>
-                        <th className="px-3 py-2">Week 2</th>
-                        <th className="px-3 py-2">Week 3</th>
-                        <th className="px-3 py-2">Week 4</th>
+                        {(() => {
+                          const { startWeek, endWeek } = getMonthWeekRange(storageFilters.year, storageFilters.month);
+                          return Array.from({ length: endWeek - startWeek + 1 }, (_, i) => (
+                            <th key={`week-${startWeek + i}`} className="px-3 py-2">Week {startWeek + i}</th>
+                          ));
+                        })()}
                         <th className="px-3 py-2">Month Count</th>
                         <th className="px-3 py-2">Month Status</th>
                       </tr>
@@ -870,10 +874,12 @@ export const ReportsView: React.FC = () => {
                               {location.occupancyPercent}%
                             </span>
                           </td>
-                          <td className="px-3 py-2 font-mono">{location.weekCounts?.[1] || 0}</td>
-                          <td className="px-3 py-2 font-mono">{location.weekCounts?.[2] || 0}</td>
-                          <td className="px-3 py-2 font-mono">{location.weekCounts?.[3] || 0}</td>
-                          <td className="px-3 py-2 font-mono">{location.weekCounts?.[4] || 0}</td>
+                          {(() => {
+                            const { startWeek, endWeek } = getMonthWeekRange(storageFilters.year, storageFilters.month);
+                            return Array.from({ length: endWeek - startWeek + 1 }, (_, i) => (
+                              <td key={`week-${startWeek + i}`} className="px-3 py-2 font-mono">{location.weekCounts?.[startWeek + i] || 0}</td>
+                            ));
+                          })()}
                           <td className="px-3 py-2 font-mono font-bold">{location.monthCount ?? 0} / {location.maxFilesPerMonth || 560}</td>
                           <td className="px-3 py-2">
                             <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${location.monthStatus==='Archived'?'bg-blue-100 text-blue-800':'bg-emerald-100 text-emerald-800'}`}>

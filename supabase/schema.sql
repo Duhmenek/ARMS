@@ -316,14 +316,55 @@ ALTER TABLE log_code_counters DISABLE ROW LEVEL SECURITY;
 ALTER TABLE material_master DISABLE ROW LEVEL SECURITY;
 
 -- ============================================================================
--- Weekly/Monthly BIN capacity (2027 logic): 140 files per week folder,
--- 560 per month BIN, week 1-4, file slot 1-140. Matches the runtime logic
--- in server/index.js (getMaxFilesPerWeek / getMaxFilesPerMonth).
+-- Month BIN geometry: month-based continuous week scheme (W01-W52).
+-- January always starts at W01 (never spills into the previous year's W53)
+-- and December always ends at W52. Each month spans 4 or 5 week folders at
+-- 140 files per week (capacity 560 or 700; the 12 months total exactly 52
+-- weeks / 7,280 files). Mirrors getMonthWeekRange()/getMonthCapacity() in
+-- api/_lib/core.js and server/db.js.
 -- ============================================================================
+CREATE OR REPLACE FUNCTION arms_is_leap_year(p_year integer) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT (p_year % 4 = 0 AND p_year % 100 <> 0) OR (p_year % 400 = 0);
+$$;
+
+-- First continuous week folder of a month (calendar-year week numbering).
+CREATE OR REPLACE FUNCTION arms_month_start_week(p_year integer, p_month integer) RETURNS integer
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT (floor((
+    CASE p_month
+      WHEN 1 THEN 0 WHEN 2 THEN 31 WHEN 3 THEN 59 WHEN 4 THEN 90 WHEN 5 THEN 120 WHEN 6 THEN 151
+      WHEN 7 THEN 181 WHEN 8 THEN 212 WHEN 9 THEN 243 WHEN 10 THEN 273 WHEN 11 THEN 304 ELSE 334
+    END
+    + CASE WHEN p_month > 2 AND arms_is_leap_year(p_year) THEN 1 ELSE 0 END
+  )::numeric / 7) + 1)::integer;
+$$;
+
+-- Last continuous week folder of a month.
+CREATE OR REPLACE FUNCTION arms_month_end_week(p_year integer, p_month integer) RETURNS integer
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT floor((
+    CASE p_month
+      WHEN 1 THEN 31 WHEN 2 THEN 59 WHEN 3 THEN 90 WHEN 4 THEN 120 WHEN 5 THEN 151 WHEN 6 THEN 181
+      WHEN 7 THEN 212 WHEN 8 THEN 243 WHEN 9 THEN 273 WHEN 10 THEN 304 WHEN 11 THEN 334 ELSE 365
+    END
+    + CASE WHEN p_month > 2 AND arms_is_leap_year(p_year) THEN 1 ELSE 0 END
+  )::numeric / 7)::integer;
+$$;
+
+-- Dynamic monthly capacity: weeks in month × 140 (always 560 or 700 files).
+CREATE OR REPLACE FUNCTION arms_month_capacity(p_year integer, p_month integer) RETURNS integer
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT GREATEST(arms_month_end_week(p_year, p_month) - arms_month_start_week(p_year, p_month) + 1, 0) * 140;
+$$;
+
 CREATE OR REPLACE FUNCTION enforce_week_capacity() RETURNS trigger AS $$
 DECLARE
   week_count integer;
   month_count integer;
+  month_capacity integer;
+  month_start_week integer;
+  month_end_week integer;
 BEGIN
   IF NEW.location_id IS NULL OR NEW.archive_year IS NULL OR NEW.archive_month IS NULL OR NEW.archive_week IS NULL THEN
     RETURN NEW;
@@ -340,8 +381,10 @@ BEGIN
       RAISE EXCEPTION 'A borrowed file is locked to its physical BIN slot until returned';
     END IF;
   END IF;
-  IF NEW.archive_week < 1 OR NEW.archive_week > 4 THEN
-    RAISE EXCEPTION 'Archive week must be between 1 and 4';
+  month_start_week := arms_month_start_week(NEW.archive_year, NEW.archive_month);
+  month_end_week := arms_month_end_week(NEW.archive_year, NEW.archive_month);
+  IF NEW.archive_week < month_start_week OR NEW.archive_week > month_end_week THEN
+    RAISE EXCEPTION 'Archive week must be between % and % for this month BIN (W01-W52)', month_start_week, month_end_week;
   END IF;
   IF NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 140) THEN
     RAISE EXCEPTION 'File slot must be between 1 and 140';
@@ -357,8 +400,9 @@ BEGIN
     WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year
       AND archive_month = NEW.archive_month
       AND (TG_OP = 'INSERT' OR id <> OLD.id);
-  IF month_count >= 560 THEN
-    RAISE EXCEPTION 'Month Year BIN is archived at 560/560 files';
+  month_capacity := arms_month_capacity(NEW.archive_year, NEW.archive_month);
+  IF month_count >= month_capacity THEN
+    RAISE EXCEPTION 'Month Year BIN is archived at %/% files', month_capacity, month_capacity;
   END IF;
   RETURN NEW;
 END;
@@ -441,108 +485,33 @@ INSERT INTO users ("id", "username", "email", "full_name", "password_hash", "rol
   ('09ad1f91-abfb-4845-ad78-85f367cd7e6b', 'admin.adsiait.com', 'admin.adsiait.com@local', 'ADSIAIT Administrator', '$2b$12$1rVpc.oZ5jS8sgrL6KvuiOkzJ0prF9oN8cLhuV6yR88ITRJxF4t7i', 'admin', 'active', 'Administrator', 'Archive Management', '2026-12-04 02:42:30')
 ON CONFLICT DO NOTHING;
 
--- storage_locations: 100 rows
+-- storage_locations: 24 rows (2027 month BINs; one row per month per track,
+-- folder = month BIN code [INB|OUT]27MMWww-ww, 140 files per week folder).
 INSERT INTO storage_locations ("id", "zone", "shelf", "folder", "max_capacity", "track_type") VALUES
-  ('55195e1f-158b-4e6a-9711-4446c86f1229', 'Zone A', 'Shelf 1', 'BIN-01', 28, 'Inbound'),
-  ('0778b235-0be2-4e89-839a-773be94c71ca', 'Zone A', 'Shelf 1', 'BIN-02', 28, 'Inbound'),
-  ('69ac4b25-de1a-42f3-b99a-3e6d319e1bd5', 'Zone A', 'Shelf 2', 'BIN-01', 28, 'Inbound'),
-  ('d7b31527-b343-45a7-b276-e59aa89fa842', 'A', '1', '1', 25, 'Inbound'),
-  ('72050a27-64fd-4735-b20a-2cef09e1a29f', 'Zone A', 'Inbound Shelf 01', 'Week 1', 140, 'Inbound'),
-  ('65613f09-85d6-4286-8a21-1d3a7388863f', 'Zone A', 'Inbound Shelf 01', 'Week 2', 140, 'Inbound'),
-  ('27b3b3d0-be85-4e34-aa35-41b175075c0e', 'Zone A', 'Inbound Shelf 01', 'Week 3', 140, 'Inbound'),
-  ('607cf3f6-2ac5-4da1-9e64-c162f7de68bd', 'Zone A', 'Inbound Shelf 01', 'Week 4', 140, 'Inbound'),
-  ('03385ee0-3079-4aae-ac15-f55ca2370c61', 'Zone A', 'Inbound Shelf 02', 'Week 1', 140, 'Inbound'),
-  ('e38fcc82-e713-4d6e-8988-777bf4080824', 'Zone A', 'Inbound Shelf 02', 'Week 2', 140, 'Inbound'),
-  ('9172281d-2e0c-4297-923e-ab1245970c29', 'Zone A', 'Inbound Shelf 02', 'Week 3', 140, 'Inbound'),
-  ('aed6f778-ba1b-4203-9c48-caf121aeb800', 'Zone A', 'Inbound Shelf 02', 'Week 4', 140, 'Inbound'),
-  ('80db5239-3ed0-4f55-9d3e-620133825a02', 'Zone A', 'Inbound Shelf 03', 'Week 1', 140, 'Inbound'),
-  ('aeef16ea-cf02-4d5a-ba1d-5c0767f3a1bf', 'Zone A', 'Inbound Shelf 03', 'Week 2', 140, 'Inbound'),
-  ('879dc62f-598e-4196-aaca-7a03dafe0a8e', 'Zone A', 'Inbound Shelf 03', 'Week 3', 140, 'Inbound'),
-  ('f1b374fc-65e4-4836-8cde-f3702be13486', 'Zone A', 'Inbound Shelf 03', 'Week 4', 140, 'Inbound'),
-  ('093dbb03-fe66-49b2-801d-4e3c47b78723', 'Zone A', 'Inbound Shelf 04', 'Week 1', 140, 'Inbound'),
-  ('2aaa0acc-537e-4a51-9741-898a01ccfb73', 'Zone A', 'Inbound Shelf 04', 'Week 2', 140, 'Inbound'),
-  ('4084f222-124d-40e4-a90d-091d35ee6a2d', 'Zone A', 'Inbound Shelf 04', 'Week 3', 140, 'Inbound'),
-  ('46fe6b31-bc3d-48f9-95d8-6184b4de2c75', 'Zone A', 'Inbound Shelf 04', 'Week 4', 140, 'Inbound'),
-  ('e4ac6c51-ead9-4e1a-8439-39bcdeba73b8', 'Zone A', 'Inbound Shelf 05', 'Week 1', 140, 'Inbound'),
-  ('26bd0ea0-71e4-4448-839c-b1600865f585', 'Zone A', 'Inbound Shelf 05', 'Week 2', 140, 'Inbound'),
-  ('535cbf52-8e9e-45bb-937c-33f59669e64d', 'Zone A', 'Inbound Shelf 05', 'Week 3', 140, 'Inbound'),
-  ('453ad508-75be-4f83-a1bd-e1db35b1db07', 'Zone A', 'Inbound Shelf 05', 'Week 4', 140, 'Inbound'),
-  ('1e3a9462-86ba-4fe6-8705-c62be54c7906', 'Zone A', 'Inbound Shelf 06', 'Week 1', 140, 'Inbound'),
-  ('a41a76b8-71c9-4065-979c-aadf23366e03', 'Zone A', 'Inbound Shelf 06', 'Week 2', 140, 'Inbound'),
-  ('f13ab3ac-504e-4ec3-a135-b483717a472f', 'Zone A', 'Inbound Shelf 06', 'Week 3', 140, 'Inbound'),
-  ('f2689e4f-4fb3-40f1-b697-65012f551c46', 'Zone A', 'Inbound Shelf 06', 'Week 4', 140, 'Inbound'),
-  ('9718b8a8-9011-44f3-b520-c48a6b4fe559', 'Zone A', 'Inbound Shelf 07', 'Week 1', 140, 'Inbound'),
-  ('c332241e-58f2-4b1c-a656-6826d97d399a', 'Zone A', 'Inbound Shelf 07', 'Week 2', 140, 'Inbound'),
-  ('8c2c7114-cb60-4aaf-abf9-f0f2bb4105b5', 'Zone A', 'Inbound Shelf 07', 'Week 3', 140, 'Inbound'),
-  ('f3eddbd0-f2df-4887-a5e7-9a2c94dc5f35', 'Zone A', 'Inbound Shelf 07', 'Week 4', 140, 'Inbound'),
-  ('cd00b664-d417-43bf-9ba6-28030b9f7245', 'Zone A', 'Inbound Shelf 08', 'Week 1', 140, 'Inbound'),
-  ('18295953-63dd-4bab-ae63-3cb2020c66ff', 'Zone A', 'Inbound Shelf 08', 'Week 2', 140, 'Inbound'),
-  ('3c8af026-0e54-464b-b6f0-fcf7bb4a179e', 'Zone A', 'Inbound Shelf 08', 'Week 3', 140, 'Inbound'),
-  ('bb88589d-0812-4e2d-8dd6-333161f0d59f', 'Zone A', 'Inbound Shelf 08', 'Week 4', 140, 'Inbound'),
-  ('7dafdd5d-da53-4bad-adbc-2050e0eaeaa8', 'Zone A', 'Inbound Shelf 09', 'Week 1', 140, 'Inbound'),
-  ('d39b38fe-b84c-43fa-92d4-db1501d91d6d', 'Zone A', 'Inbound Shelf 09', 'Week 2', 140, 'Inbound'),
-  ('32f0a5a1-1c34-4fbc-864b-add57dc68a9a', 'Zone A', 'Inbound Shelf 09', 'Week 3', 140, 'Inbound'),
-  ('dd23115a-67f8-43ee-9e42-985075e964b2', 'Zone A', 'Inbound Shelf 09', 'Week 4', 140, 'Inbound'),
-  ('f9a10f4d-4f38-46df-882f-43ed79aff32d', 'Zone A', 'Inbound Shelf 10', 'Week 1', 140, 'Inbound'),
-  ('3a0922f0-d928-42a3-92e7-5b2540255168', 'Zone A', 'Inbound Shelf 10', 'Week 2', 140, 'Inbound'),
-  ('27292785-f43f-4a18-8b73-23715cf2fd3b', 'Zone A', 'Inbound Shelf 10', 'Week 3', 140, 'Inbound'),
-  ('16e84e9c-88cc-4258-8aac-3594aed8da44', 'Zone A', 'Inbound Shelf 10', 'Week 4', 140, 'Inbound'),
-  ('61a39b87-da70-4435-81c8-fe081132654f', 'Zone A', 'Inbound Shelf 11', 'Week 1', 140, 'Inbound'),
-  ('b0d12909-2501-4c48-a3e3-02963983d858', 'Zone A', 'Inbound Shelf 11', 'Week 2', 140, 'Inbound'),
-  ('d37e6453-bf4f-41a8-8439-16035dd8e2d5', 'Zone A', 'Inbound Shelf 11', 'Week 3', 140, 'Inbound'),
-  ('6b4d069e-8860-4b25-87a2-3814713d8ae4', 'Zone A', 'Inbound Shelf 11', 'Week 4', 140, 'Inbound'),
-  ('6d046132-4eb8-4e8f-a236-2829f191d293', 'Zone A', 'Inbound Shelf 12', 'Week 1', 140, 'Inbound'),
-  ('76bbfe49-3095-497e-baac-97f662b90756', 'Zone A', 'Inbound Shelf 12', 'Week 2', 140, 'Inbound'),
-  ('ee4a0faa-b51b-48e5-a4f6-12a6207fe281', 'Zone A', 'Inbound Shelf 12', 'Week 3', 140, 'Inbound'),
-  ('8822d056-b0db-4586-aea1-9319fd0664a5', 'Zone A', 'Inbound Shelf 12', 'Week 4', 140, 'Inbound'),
-  ('89bedc44-dced-462c-a627-9e738ef568e4', 'Zone B', 'Outbound Shelf 01', 'Week 1', 140, 'Outbound'),
-  ('a4fedb32-bd45-413d-9a50-eea13107eafe', 'Zone B', 'Outbound Shelf 01', 'Week 2', 140, 'Outbound'),
-  ('5a525327-9c9d-40c1-8081-c351b2cf91b6', 'Zone B', 'Outbound Shelf 01', 'Week 3', 140, 'Outbound'),
-  ('cab63996-1687-4f58-84f5-50b1a7e5201d', 'Zone B', 'Outbound Shelf 01', 'Week 4', 140, 'Outbound'),
-  ('e98cf07e-a4a2-4673-9728-35ac76ae756c', 'Zone B', 'Outbound Shelf 02', 'Week 1', 140, 'Outbound'),
-  ('2eb17564-0207-40bd-950d-3064a56a405e', 'Zone B', 'Outbound Shelf 02', 'Week 2', 140, 'Outbound'),
-  ('6ace1af3-63cf-435b-9e39-f7cbaf49b7e6', 'Zone B', 'Outbound Shelf 02', 'Week 3', 140, 'Outbound'),
-  ('04b73edc-07c6-49d1-ab08-a7be64e52b91', 'Zone B', 'Outbound Shelf 02', 'Week 4', 140, 'Outbound'),
-  ('3e473693-717e-40d8-a65b-e6baa42d4bf8', 'Zone B', 'Outbound Shelf 03', 'Week 1', 140, 'Outbound'),
-  ('0ebefdde-5fed-4bf6-9315-9feefa3d11d2', 'Zone B', 'Outbound Shelf 03', 'Week 2', 140, 'Outbound'),
-  ('c3e9886f-c077-41c3-8ddd-a0347848f006', 'Zone B', 'Outbound Shelf 03', 'Week 3', 140, 'Outbound'),
-  ('6a9a37ef-2747-47d8-9bba-cb350ff42745', 'Zone B', 'Outbound Shelf 03', 'Week 4', 140, 'Outbound'),
-  ('f19ef876-41ce-43c9-8212-128232f3352d', 'Zone B', 'Outbound Shelf 04', 'Week 1', 140, 'Outbound'),
-  ('c9912869-a9fb-41b6-9f3c-1d7384a4e947', 'Zone B', 'Outbound Shelf 04', 'Week 2', 140, 'Outbound'),
-  ('054526b9-fb2d-4555-96cf-3fe55ebaf6ca', 'Zone B', 'Outbound Shelf 04', 'Week 3', 140, 'Outbound'),
-  ('93be4709-a72f-4d6c-a1f1-dc81d67dbd26', 'Zone B', 'Outbound Shelf 04', 'Week 4', 140, 'Outbound'),
-  ('f074aabc-3d3a-4f95-a4cb-40384013a297', 'Zone B', 'Outbound Shelf 05', 'Week 1', 140, 'Outbound'),
-  ('c6c74780-7da5-417f-9e0a-00c7421b7c0c', 'Zone B', 'Outbound Shelf 05', 'Week 2', 140, 'Outbound'),
-  ('5798fc77-c05f-4224-825a-eec1c299c431', 'Zone B', 'Outbound Shelf 05', 'Week 3', 140, 'Outbound'),
-  ('8b9a23b5-3305-4d54-b21d-91e9f2b93afd', 'Zone B', 'Outbound Shelf 05', 'Week 4', 140, 'Outbound'),
-  ('bc910791-b477-465b-bce2-dda10627df66', 'Zone B', 'Outbound Shelf 06', 'Week 1', 140, 'Outbound'),
-  ('5817e739-1061-416c-825c-ed00bfbcc762', 'Zone B', 'Outbound Shelf 06', 'Week 2', 140, 'Outbound'),
-  ('dd3ac3f8-811d-48ef-a726-53a8bb54bdb0', 'Zone B', 'Outbound Shelf 06', 'Week 3', 140, 'Outbound'),
-  ('133ae834-3f2e-476e-9c34-16e3d1cab702', 'Zone B', 'Outbound Shelf 06', 'Week 4', 140, 'Outbound'),
-  ('198e7fb7-1a89-4139-85ec-f8d01a27054c', 'Zone B', 'Outbound Shelf 07', 'Week 1', 140, 'Outbound'),
-  ('6accda2d-b612-429d-8056-9c1ad032aa9a', 'Zone B', 'Outbound Shelf 07', 'Week 2', 140, 'Outbound'),
-  ('fdd41526-0b12-40f0-8a39-db68ca703033', 'Zone B', 'Outbound Shelf 07', 'Week 3', 140, 'Outbound'),
-  ('1d8d7500-48a2-4f3c-b866-60332dc7b410', 'Zone B', 'Outbound Shelf 07', 'Week 4', 140, 'Outbound'),
-  ('2dc61b23-8b74-4dd1-a907-c93f5a1d6563', 'Zone B', 'Outbound Shelf 08', 'Week 1', 140, 'Outbound'),
-  ('0609d91a-b35b-4b1f-a895-a386d6b16ebd', 'Zone B', 'Outbound Shelf 08', 'Week 2', 140, 'Outbound'),
-  ('abc449f5-5fa4-4c0c-b5d5-7fbea7de297f', 'Zone B', 'Outbound Shelf 08', 'Week 3', 140, 'Outbound'),
-  ('ab931489-f295-49be-ba05-b88f208330b1', 'Zone B', 'Outbound Shelf 08', 'Week 4', 140, 'Outbound'),
-  ('3cf62b0a-8221-45c1-8503-f35ac13ec0b7', 'Zone B', 'Outbound Shelf 09', 'Week 1', 140, 'Outbound'),
-  ('e9dfb3e4-c3ba-4488-a0dc-5f09c2aa09ad', 'Zone B', 'Outbound Shelf 09', 'Week 2', 140, 'Outbound'),
-  ('2c3b830b-e1e0-4284-81c8-a82115736f8f', 'Zone B', 'Outbound Shelf 09', 'Week 3', 140, 'Outbound'),
-  ('c8f8c803-a7ac-4fbe-a5ed-620c1db7d47d', 'Zone B', 'Outbound Shelf 09', 'Week 4', 140, 'Outbound'),
-  ('56a32436-8b23-4a58-bc3a-dc99ed941725', 'Zone B', 'Outbound Shelf 10', 'Week 1', 140, 'Outbound'),
-  ('5deee38b-a479-455b-8600-cfdc869af3a3', 'Zone B', 'Outbound Shelf 10', 'Week 2', 140, 'Outbound'),
-  ('b7fe9d30-05e9-443d-b191-39f375d8f400', 'Zone B', 'Outbound Shelf 10', 'Week 3', 140, 'Outbound'),
-  ('0f9a37a1-da57-493f-a855-827001a31bd5', 'Zone B', 'Outbound Shelf 10', 'Week 4', 140, 'Outbound'),
-  ('3d0f33a8-04e5-4fa6-ac73-7d3dea054770', 'Zone B', 'Outbound Shelf 11', 'Week 1', 140, 'Outbound'),
-  ('0f8b5502-7929-4046-9a62-754ad9e4ba96', 'Zone B', 'Outbound Shelf 11', 'Week 2', 140, 'Outbound'),
-  ('f025dcca-ade8-40d3-b7c7-986f89c022f7', 'Zone B', 'Outbound Shelf 11', 'Week 3', 140, 'Outbound'),
-  ('c566b11e-dc28-48d7-b0db-815351f8e6c5', 'Zone B', 'Outbound Shelf 11', 'Week 4', 140, 'Outbound'),
-  ('30777cbd-7c55-4e13-b2c8-f78b7ef3bf37', 'Zone B', 'Outbound Shelf 12', 'Week 1', 140, 'Outbound'),
-  ('28cfd96a-412d-433f-b3e4-a304fe6f3223', 'Zone B', 'Outbound Shelf 12', 'Week 2', 140, 'Outbound'),
-  ('05edbdb1-d743-486a-986d-7fe77b75ea5a', 'Zone B', 'Outbound Shelf 12', 'Week 3', 140, 'Outbound'),
-  ('a2297ccb-f44b-4733-9b22-f591c9533dff', 'Zone B', 'Outbound Shelf 12', 'Week 4', 140, 'Outbound')
+  ('d525e41c-c056-4860-885c-b9c77a9abf15', 'Zone A', 'Inbound Shelf 01', 'INB2701W01-W04', 140, 'Inbound'),
+  ('6929e7b5-6c8a-4524-9c07-c04f7d96cdac', 'Zone A', 'Inbound Shelf 02', 'INB2702W05-W08', 140, 'Inbound'),
+  ('efdc62ee-b495-48b0-8a27-d3639eb1d2c6', 'Zone A', 'Inbound Shelf 03', 'INB2703W09-W12', 140, 'Inbound'),
+  ('627bfb8d-c77b-44df-9c29-5873c2853326', 'Zone A', 'Inbound Shelf 04', 'INB2704W13-W17', 140, 'Inbound'),
+  ('90011ff4-c527-47ed-a128-8e8f386900a5', 'Zone A', 'Inbound Shelf 05', 'INB2705W18-W21', 140, 'Inbound'),
+  ('c04964c8-9210-4f65-a914-1172405be8f9', 'Zone A', 'Inbound Shelf 06', 'INB2706W22-W25', 140, 'Inbound'),
+  ('c5a4eb16-1f5a-43ef-af72-96fac0599b06', 'Zone A', 'Inbound Shelf 07', 'INB2707W26-W30', 140, 'Inbound'),
+  ('8a48cc88-cc68-4312-95dc-5b21ab094a37', 'Zone A', 'Inbound Shelf 08', 'INB2708W31-W34', 140, 'Inbound'),
+  ('99055677-9cdb-4d0c-a98f-9f1ff9083e21', 'Zone A', 'Inbound Shelf 09', 'INB2709W35-W39', 140, 'Inbound'),
+  ('03877012-ec78-4993-9c22-44f3631eabd0', 'Zone A', 'Inbound Shelf 10', 'INB2710W40-W43', 140, 'Inbound'),
+  ('be8cb4cd-d2bd-47ce-a907-7a9b4036ee42', 'Zone A', 'Inbound Shelf 11', 'INB2711W44-W47', 140, 'Inbound'),
+  ('d5c13edc-6a85-443c-b195-01810c376e02', 'Zone A', 'Inbound Shelf 12', 'INB2712W48-W52', 140, 'Inbound'),
+  ('155eed00-6470-4d7b-a102-0f29566dbda6', 'Zone B', 'Outbound Shelf 01', 'OUT2701W01-W04', 140, 'Outbound'),
+  ('e2a07ba6-5005-45e2-969b-12995a4980a1', 'Zone B', 'Outbound Shelf 02', 'OUT2702W05-W08', 140, 'Outbound'),
+  ('cc948fd9-2b35-43d5-8494-f1d3a1931dae', 'Zone B', 'Outbound Shelf 03', 'OUT2703W09-W12', 140, 'Outbound'),
+  ('a0c55fee-38ea-4a8f-8e9b-bcb2e961560f', 'Zone B', 'Outbound Shelf 04', 'OUT2704W13-W17', 140, 'Outbound'),
+  ('b26d180b-251b-400c-9978-957ad55ea728', 'Zone B', 'Outbound Shelf 05', 'OUT2705W18-W21', 140, 'Outbound'),
+  ('d45b471c-5877-4f2c-bd11-91a9c2a17308', 'Zone B', 'Outbound Shelf 06', 'OUT2706W22-W25', 140, 'Outbound'),
+  ('9ec4ed30-a18a-4a77-9fc1-2f7c764aac16', 'Zone B', 'Outbound Shelf 07', 'OUT2707W26-W30', 140, 'Outbound'),
+  ('f284ee32-0c32-4743-a6fd-2240ad20afbf', 'Zone B', 'Outbound Shelf 08', 'OUT2708W31-W34', 140, 'Outbound'),
+  ('8f863eca-fd3d-46ea-b847-6400f5b0b7ad', 'Zone B', 'Outbound Shelf 09', 'OUT2709W35-W39', 140, 'Outbound'),
+  ('aa7d0a4d-46be-4fc2-96ab-51bc1a2da720', 'Zone B', 'Outbound Shelf 10', 'OUT2710W40-W43', 140, 'Outbound'),
+  ('db39f401-cc17-4c0e-9726-de5cf1203c7a', 'Zone B', 'Outbound Shelf 11', 'OUT2711W44-W47', 140, 'Outbound'),
+  ('231eddec-ce90-41a5-b6b4-2e43799853a5', 'Zone B', 'Outbound Shelf 12', 'OUT2712W48-W52', 140, 'Outbound')
 ON CONFLICT DO NOTHING;
 
 -- records: 0 rows

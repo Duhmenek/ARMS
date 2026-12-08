@@ -236,24 +236,30 @@ function normalizeBinId(value) {
 
 const MAX_FILES_PER_WEEK = 140;
 
-function getIsoWeek(date) {
-  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-  return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-}
+// Month-based week numbering: week folders belong to the calendar year
+// (W01-W52), NOT ISO weeks. January always starts at W01 (never spills into
+// the previous year's W53) and December always ends at W52. Each month covers
+// 4 weeks (560 files) or 5 weeks (700 files); the 12 months total exactly 52.
+const CUMULATIVE_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+const isLeapYear = year => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+const daysBeforeMonth = (year, month) => {
+  const days = CUMULATIVE_DAYS[month - 1];
+  return month > 2 && isLeapYear(year) ? days + 1 : days;
+};
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const daysInMonthOf = (year, month) =>
+  month === 2 ? (isLeapYear(year) ? 29 : 28) : DAYS_IN_MONTH[month - 1];
 
 function getMonthWeekRange(year, month) {
-  const firstOfMonth = new Date(year, month - 1, 1);
-  const lastOfMonth = new Date(year, month, 0);
-  const startWeek = getIsoWeek(firstOfMonth);
-  const endWeek = getIsoWeek(lastOfMonth);
+  const daysBefore = daysBeforeMonth(year, month);
+  const daysThrough = daysBefore + daysInMonthOf(year, month);
+  const startWeek = Math.floor(daysBefore / 7) + 1;
+  const endWeek = Math.max(startWeek, Math.floor(daysThrough / 7));
   return { startWeek, endWeek, weeksInMonth: endWeek - startWeek + 1 };
 }
 
 function getMonthCapacity(year, month) {
-  const { weeksInMonth } = getMonthWeekRange(year, month);
-  return weeksInMonth * MAX_FILES_PER_WEEK;
+  return getMonthWeekRange(year, month).weeksInMonth * MAX_FILES_PER_WEEK;
 }
 
 function getMaxFilesPerWeek() { return MAX_FILES_PER_WEEK; }
@@ -270,25 +276,38 @@ function listStorageLocations(yearInput, monthInput, trackType) {
   
   // Filter by track_type if provided
   const trackFilter = trackType ? ' AND l.track_type = ?' : '';
-  // 6 subqueries * 2 params = 12, LEFT JOIN * 2 params = 2, trackFilter * 1 = 1, total = 13 (or 12 without trackFilter)
+  // 1 subquery * 2 params = 2, LEFT JOIN * 2 params = 2, trackFilter * 1 = 1, total = 5 (or 4 without trackFilter)
   const trackParams = trackType 
-    ? [year, month, year, month, year, month, year, month, year, month, year, month, trackType] 
-    : [year, month, year, month, year, month, year, month, year, month, year, month];
-  
+    ? [year, month, year, month, trackType] 
+    : [year, month, year, month];
+
   const rows = db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,l.track_type,
     COALESCE(a.status,'Open') AS archive_table_status,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=?) AS month_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=1) AS week1_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=2) AS week2_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=3) AS week3_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=4) AS week4_count
+    COALESCE(a.file_count,0) AS archive_file_count,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=?) AS month_count
   FROM storage_locations l
   LEFT JOIN month_bin_archives a ON a.location_id=l.id AND a.archive_year=? AND a.archive_month=?
   ${trackFilter ? 'WHERE l.track_type = ?' : ''}
   ORDER BY l.track_type, l.zone, l.shelf, l.folder`).all(...trackParams);
+
+  // Week counts per location keyed by the month's real (continuous) week
+  // numbers — a month spans startWeek..endWeek (4 or 5 weeks, e.g. W13-W17),
+  // so hard-coded week1-week4 subqueries would miss everything.
+  const weekRows = db.prepare(`SELECT location_id, archive_week, COUNT(*) AS n
+    FROM records WHERE archive_year=? AND archive_month=? AND location_id IS NOT NULL
+    GROUP BY location_id, archive_week`).all(year, month);
+  const weekCountsByLocation = new Map();
+  for (const wr of weekRows) {
+    const counts = weekCountsByLocation.get(wr.location_id) || {};
+    counts[wr.archive_week] = wr.n;
+    weekCountsByLocation.set(wr.location_id, counts);
+  }
   
   return rows.map(location => {
-    const isArchived = location.archive_table_status === 'Archived' || location.month_count >= maxFilesPerMonth;
+    // Archived only at true capacity (560/700 files); a stale 'Archived' row
+    // whose file_count is below the month capacity never blocks the month.
+    const isArchived = location.month_count >= maxFilesPerMonth ||
+      (location.archive_table_status === 'Archived' && Number(location.archive_file_count || 0) >= maxFilesPerMonth);
     const trackType = location.track_type || 'Inbound';
     const binCode = `${getTrackPrefix(trackType)}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
     return {
@@ -303,12 +322,7 @@ function listStorageLocations(yearInput, monthInput, trackType) {
       monthCount: location.month_count,
       monthStatus: isArchived ? 'Archived' : 'Open',
       available: !isArchived,
-      weekCounts: {
-        1: location.week1_count,
-        2: location.week2_count,
-        3: location.week3_count,
-        4: location.week4_count,
-      },
+      weekCounts: weekCountsByLocation.get(location.id) || {},
       maxFilesPerWeek,
       maxFilesPerMonth,
       startWeek,
@@ -334,8 +348,11 @@ function allocateMonthSlot(locationId, excludeId = '', options = {}) {
   
   const rows = db.prepare(`SELECT id,archive_week,file_sequence,physical_status,arms_ref FROM records WHERE location_id=? AND archive_year=? AND archive_month=? AND id<>?`)
     .all(locationId, year, month, excludeId);
-  const archiveRow = db.prepare('SELECT status FROM month_bin_archives WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId, year, month);
-  if (rows.length >= maxFilesPerMonth || archiveRow?.status === 'Archived') {
+  const archiveRow = db.prepare('SELECT status, file_count FROM month_bin_archives WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId, year, month);
+  // Sealed only at true capacity — a stale 'Archived' row whose file_count is
+  // below the month capacity never blocks new insertions.
+  const sealedByArchiveRow = archiveRow?.status === 'Archived' && Number(archiveRow.file_count || 0) >= maxFilesPerMonth;
+  if (rows.length >= maxFilesPerMonth || sealedByArchiveRow) {
     const binCode = `${getTrackPrefix(location.track_type || 'Inbound')}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
     throw new Error(`${binCode} is Archived (${maxFilesPerMonth} / ${maxFilesPerMonth} files) and sealed against new insertions.`);
   }
@@ -388,8 +405,13 @@ function refreshMonthBinStatus(locationId, year, month, user = null) {
   const rows = db.prepare('SELECT archive_week, COUNT(*) AS n FROM records WHERE location_id=? AND archive_year=? AND archive_month=? GROUP BY archive_week').all(locationId, year, month);
   const total = rows.reduce((sum, r) => sum + r.n, 0);
   const weekCounts = new Map(rows.map(r => [r.archive_week, r.n]));
-  const allWeeksFull = Array.from({ length: weeksInMonth }, (_, i) => startWeek + i).every(w => (weekCounts.get(w) || 0) >= maxFilesPerWeek);
-  const isArchived = total >= maxFilesPerMonth || allWeeksFull;
+  // Strictly capacity-based locking: a month BIN is Archived only when it
+  // actually holds the full month capacity (560/700 files) or every week
+  // folder in the month is full. The weeksInMonth > 0 guard prevents a
+  // vacuous every() from sealing an empty month.
+  const allWeeksFull = weeksInMonth > 0 &&
+    Array.from({ length: weeksInMonth }, (_, i) => startWeek + i).every(w => (weekCounts.get(w) || 0) >= maxFilesPerWeek);
+  const isArchived = (maxFilesPerMonth > 0 && total >= maxFilesPerMonth) || allWeeksFull;
   const nextStatus = isArchived ? 'Archived' : 'Open';
   const prev = db.prepare('SELECT status FROM month_bin_archives WHERE location_id=? AND archive_year=? AND archive_month=?').get(locationId, year, month);
   db.prepare('UPDATE records SET month_bin_status=? WHERE location_id=? AND archive_year=? AND archive_month=?')
@@ -997,22 +1019,35 @@ app.get('/api/private/storage-utilization', (req,res) => {
   
   // Filter by track_type if provided
   const trackFilter=trackType ? ' AND l.track_type = ?' : '';
-  const trackParams=trackType ? [year, month, year, month, year, month, year, month, year, month, year, month, trackType] : [year, month, year, month, year, month, year, month, year, month, year, month];
-  
+  const trackParams=trackType ? [year, month, year, month, trackType] : [year, month, year, month];
+
+  // Week counts per location keyed by the month's real (continuous) week
+  // numbers — a month spans startWeek..endWeek (4 or 5 weeks, e.g. W13-W17),
+  // so hard-coded week1-week4 subqueries would miss everything.
+  const weekRows=db.prepare(`SELECT location_id, archive_week, COUNT(*) AS n
+    FROM records WHERE archive_year=? AND archive_month=? AND location_id IS NOT NULL
+    GROUP BY location_id, archive_week`).all(year, month);
+  const weekCountsByLocation=new Map();
+  for (const wr of weekRows) {
+    const counts=weekCountsByLocation.get(wr.location_id) || {};
+    counts[wr.archive_week]=wr.n;
+    weekCountsByLocation.set(wr.location_id, counts);
+  }
+
   // Get storage locations with BIN info for the selected track
   const locations=db.prepare(`SELECT l.id,l.zone,l.shelf,l.folder,l.max_capacity,l.track_type,
     COALESCE(a.status,'Open') AS archive_table_status,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=?) AS month_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=1) AS week1_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=2) AS week2_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=3) AS week3_count,
-    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=? AND r.archive_week=4) AS week4_count
+    COALESCE(a.file_count,0) AS archive_file_count,
+    (SELECT COUNT(*) FROM records r WHERE r.location_id=l.id AND r.archive_year=? AND r.archive_month=?) AS month_count
   FROM storage_locations l
   LEFT JOIN month_bin_archives a ON a.location_id=l.id AND a.archive_year=? AND a.archive_month=?
   ${trackFilter}
   ORDER BY l.track_type, l.zone, l.shelf, l.folder`).all(...trackParams)
     .map(location => {
-      const isArchived = location.archive_table_status === 'Archived' || location.month_count >= maxFilesPerMonth;
+      // Archived only at true capacity (560/700 files); a stale 'Archived' row
+      // whose file_count is below the month capacity never blocks the month.
+      const isArchived = location.month_count >= maxFilesPerMonth ||
+        (location.archive_table_status === 'Archived' && Number(location.archive_file_count || 0) >= maxFilesPerMonth);
       const track_type = location.track_type || 'Inbound';
       const binPrefix = track_type === 'Outbound' ? 'OUT' : 'INB';
       const monthNum = String(month).padStart(2, '0');
@@ -1029,12 +1064,7 @@ app.get('/api/private/storage-utilization', (req,res) => {
         monthCount: location.month_count,
         monthStatus: isArchived ? 'Archived' : 'Open',
         available: !isArchived,
-        weekCounts: {
-          1: location.week1_count,
-          2: location.week2_count,
-          3: location.week3_count,
-          4: location.week4_count,
-        },
+        weekCounts: weekCountsByLocation.get(location.id) || {},
         maxFilesPerWeek,
         maxFilesPerMonth,
         startWeek,

@@ -23,23 +23,31 @@ export const db = {
   },
 };
 
-// Dynamic capacity per month: weeks in month × 140
+// Month-based week numbering: week folders belong to the calendar year
+// (W01-W52), NOT ISO weeks. January always starts at W01 (never spills into
+// the previous year's W53) and December always ends at W52. Each month covers
+// 4 weeks (560 files) or 5 weeks (700 files); the 12 months total exactly 52.
+const CUMULATIVE_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+const isLeapYear = year => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+const daysBeforeMonth = (year, month) => {
+  const days = CUMULATIVE_DAYS[month - 1];
+  return month > 2 && isLeapYear(year) ? days + 1 : days;
+};
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const daysInMonthOf = (year, month) =>
+  month === 2 ? (isLeapYear(year) ? 29 : 28) : DAYS_IN_MONTH[month - 1];
+
+export function getMonthWeekRange(year, month) {
+  const daysBefore = daysBeforeMonth(year, month);
+  const daysThrough = daysBefore + daysInMonthOf(year, month);
+  const startWeek = Math.floor(daysBefore / 7) + 1;
+  const endWeek = Math.max(startWeek, Math.floor(daysThrough / 7));
+  return { startWeek, endWeek, weeksInMonth: endWeek - startWeek + 1 };
+}
+
+// Dynamic capacity per month: weeks in month × 140 (always 560 or 700, never ≤ 0)
 export function getMonthCapacity(year, month) {
-  const daysInMonth = new Date(year, month, 0).getDate();
-  // ISO week 1 can spill into December or January depending on year
-  const firstOfMonth = new Date(year, month - 1, 1);
-  const lastOfMonth = new Date(year, month, 0);
-  // Get ISO week numbers for first and last day of month
-  const getIsoWeek = (date) => {
-    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-    d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-    return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-  };
-  const startWeek = getIsoWeek(firstOfMonth);
-  const endWeek = getIsoWeek(lastOfMonth);
-  const weeksInMonth = endWeek - startWeek + 1;
-  return weeksInMonth * 140; // 140 files per continuous calendar week
+  return getMonthWeekRange(year, month).weeksInMonth * 140; // 140 files per week folder
 }
 
 db.exec(`
@@ -88,6 +96,14 @@ CREATE TABLE IF NOT EXISTS month_bin_archives (
   file_count INTEGER NOT NULL DEFAULT 0,
   archived_at TEXT,
   PRIMARY KEY(location_id, archive_year, archive_month)
+);
+CREATE TABLE IF NOT EXISTS arms_month_bins (
+  year INTEGER NOT NULL,
+  month INTEGER NOT NULL,
+  start_week INTEGER NOT NULL,
+  end_week INTEGER NOT NULL,
+  capacity INTEGER NOT NULL,
+  PRIMARY KEY(year, month)
 );
 CREATE INDEX IF NOT EXISTS records_search ON records(arms_ref,transaction_type,status,gr_date);
 CREATE TABLE IF NOT EXISTS record_batches (
@@ -481,81 +497,133 @@ function migrateLegacyLogUniqueCodes() {
 
 migrateLegacyLogUniqueCodes();
 
-// Seed 2027 storage BINs if they don't exist (48 Inbound + 48 Outbound for 2027).
+// Seed 2027 storage BINs (12 month shelves per track, folder = month BIN code).
 const existing2027Inbound = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Inbound' AND shelf LIKE 'Inbound Shelf %'").get().count;
 const existing2027Outbound = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Outbound' AND shelf LIKE 'Outbound Shelf %'").get().count;
 
 if (existing2027Inbound < 192 || existing2027Outbound < 192) {
   const seedLocation = sqlite.prepare('INSERT INTO storage_locations(id,zone,shelf,folder,max_capacity,track_type) VALUES(?,?,?,?,?,?)');
+  // Re-label month BIN folders seeded under the old ISO-week scheme (e.g.
+  // INB2701W53-04 for January) to the month-based numbering (INB2701W01-W04).
+  const relabelFolder = sqlite.prepare('UPDATE storage_locations SET folder=? WHERE track_type=? AND shelf=? AND folder LIKE ? AND folder<>?');
   let added = 0;
 
-  // Seed 2027 Inbound BINs: continuous calendar weeks W01-W52 (192 BINs = 24 months × 8 weeks/month on average)
+  // 2027 month BINs: continuous year weeks W01-W52 (January = W01-W04, December = W48-W52)
   for (let month = 1; month <= 12; month++) {
-    const daysInMonth = new Date(2027, month, 0).getDate();
-    // Calculate ISO weeks for this month
-    const firstOfMonth = new Date(2027, month - 1, 1);
-    const lastOfMonth = new Date(2027, month, 0);
-    const getIsoWeek = (date) => {
-      const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-      d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-      const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-      return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-    };
-    const startWeek = getIsoWeek(firstOfMonth);
-    const endWeek = getIsoWeek(lastOfMonth);
-    const weekStr = String(month).padStart(2, '0');
-    const shelfName = `Inbound Shelf ${weekStr}`;
-    const binCode = `INB27${weekStr}W${String(startWeek).padStart(2, '0')}-${String(endWeek).padStart(2, '0')}`;
-    const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Inbound' AND shelf=? AND folder=?").get(shelfName, binCode).count;
-    if (!exists) {
-      seedLocation.run(
-        crypto.randomUUID(),
-        `Zone A`,
-        shelfName,
-        binCode,
-        140, // max capacity per week (140 files per week)
-        'Inbound'
-      );
-      added++;
-    }
-  }
-
-  // Seed 2027 Outbound BINs: continuous calendar weeks W01-W52
-  for (let month = 1; month <= 12; month++) {
-    const daysInMonth = new Date(2027, month, 0).getDate();
-    const firstOfMonth = new Date(2027, month - 1, 1);
-    const lastOfMonth = new Date(2027, month, 0);
-    const getIsoWeek = (date) => {
-      const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-      d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-      const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-      return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-    };
-    const startWeek = getIsoWeek(firstOfMonth);
-    const endWeek = getIsoWeek(lastOfMonth);
-    const weekStr = String(month).padStart(2, '0');
-    const shelfName = `Outbound Shelf ${weekStr}`;
-    const binCode = `OUT27${weekStr}W${String(startWeek).padStart(2, '0')}-${String(endWeek).padStart(2, '0')}`;
-    const exists = sqlite.prepare("SELECT COUNT(*) AS count FROM storage_locations WHERE track_type='Outbound' AND shelf=? AND folder=?").get(shelfName, binCode).count;
-    if (!exists) {
-      seedLocation.run(
-        crypto.randomUUID(),
-        `Zone B`,
-        shelfName,
-        binCode,
-        140, // max capacity per week (140 files per week)
-        'Outbound'
-      );
-      added++;
+    const { startWeek, endWeek } = getMonthWeekRange(2027, month);
+    const monthStr = String(month).padStart(2, '0');
+    const weekRange = `W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
+    for (const [trackType, zone, shelfPrefix, prefix] of [
+      ['Inbound', 'Zone A', 'Inbound Shelf', 'INB'],
+      ['Outbound', 'Zone B', 'Outbound Shelf', 'OUT'],
+    ]) {
+      const shelfName = `${shelfPrefix} ${monthStr}`;
+      const binCode = `${prefix}27${monthStr}${weekRange}`;
+      relabelFolder.run(binCode, trackType, shelfName, `${prefix}27%`, binCode);
+      const exists = sqlite.prepare('SELECT COUNT(*) AS count FROM storage_locations WHERE track_type=? AND shelf=? AND folder=?').get(trackType, shelfName, binCode).count;
+      if (!exists) {
+        seedLocation.run(
+          crypto.randomUUID(),
+          zone,
+          shelfName,
+          binCode,
+          140, // max capacity per week folder (140 files per week)
+          trackType
+        );
+        added++;
+      }
     }
   }
 
   if (added > 0) {
-    console.log(`[ARMS] Seeded ${added} continuous 2027 storage locations (Inbound + Outbound) using dynamic week ranges W01-W52`);
+    console.log(`[ARMS] Seeded ${added} continuous 2027 storage locations (Inbound + Outbound) using month-based week ranges W01-W52`);
   }
 }
 
+// Seed the month BIN lookup (start/end week + capacity) used by SQLite
+// triggers. 2027 example: January W01-W04 (560), April W13-W17 (700).
+const upsertMonthBin = sqlite.prepare(`INSERT INTO arms_month_bins(year,month,start_week,end_week,capacity)
+  VALUES(?,?,?,?,?) ON CONFLICT(year,month) DO UPDATE SET
+  start_week=excluded.start_week, end_week=excluded.end_week, capacity=excluded.capacity`);
+for (let year = 2000; year <= 2100; year++) {
+  for (let month = 1; month <= 12; month++) {
+    const { startWeek, endWeek } = getMonthWeekRange(year, month);
+    upsertMonthBin.run(year, month, startWeek, endWeek, (endWeek - startWeek + 1) * 140);
+  }
+}
+
+sqlite.exec(`
+DROP TRIGGER IF EXISTS records_enforce_week_capacity_insert;
+DROP TRIGGER IF EXISTS records_enforce_month_capacity_insert;
+DROP TRIGGER IF EXISTS records_enforce_week_capacity_update;
+CREATE UNIQUE INDEX IF NOT EXISTS records_bin_slot_unique
+  ON records(location_id, archive_year, archive_month, archive_week, file_sequence)
+  WHERE location_id IS NOT NULL AND archive_year IS NOT NULL AND archive_month IS NOT NULL AND archive_week IS NOT NULL AND file_sequence IS NOT NULL;
+CREATE TRIGGER records_enforce_week_capacity_insert
+  BEFORE INSERT ON records
+  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL AND NEW.archive_week IS NOT NULL
+BEGIN
+  SELECT CASE
+    WHEN (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) > 0
+      AND (NEW.archive_week < (SELECT start_week FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month)
+        OR NEW.archive_week > (SELECT end_week FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month))
+      THEN RAISE(ABORT, 'Archive week is outside the month BIN week range (W01-W52)')
+    WHEN (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) = 0
+      AND (NEW.archive_week < 1 OR NEW.archive_week > 52)
+      THEN RAISE(ABORT, 'Archive week must be between 1 and 52')
+    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 140) THEN RAISE(ABORT, 'File slot must be between 1 and 140')
+    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week) >= 140
+      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 140 files')
+  END;
+END;
+CREATE TRIGGER records_enforce_month_capacity_insert
+  BEFORE INSERT ON records
+  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL
+BEGIN
+  SELECT CASE
+    WHEN (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) > 0
+      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month)
+        >= (SELECT capacity FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month)
+      THEN RAISE(ABORT, 'Month BIN has reached its maximum capacity (560 or 700 files)')
+    WHEN (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) = 0
+      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month) >= 700
+      THEN RAISE(ABORT, 'Month BIN has reached the maximum capacity of 700 files')
+  END;
+END;
+CREATE TRIGGER records_enforce_week_capacity_update
+  BEFORE UPDATE OF location_id, archive_year, archive_month, archive_week, file_sequence ON records
+  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL AND NEW.archive_week IS NOT NULL
+    AND (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month OR OLD.archive_week IS NOT NEW.archive_week OR OLD.file_sequence IS NOT NEW.file_sequence)
+BEGIN
+  SELECT CASE
+    WHEN OLD.physical_status = 'Borrowed' THEN RAISE(ABORT, 'A borrowed file is locked to its physical BIN slot until returned')
+    WHEN (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) > 0
+      AND (NEW.archive_week < (SELECT start_week FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month)
+        OR NEW.archive_week > (SELECT end_week FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month))
+      THEN RAISE(ABORT, 'Archive week is outside the month BIN week range (W01-W52)')
+    WHEN (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) = 0
+      AND (NEW.archive_week < 1 OR NEW.archive_week > 52)
+      THEN RAISE(ABORT, 'Archive week must be between 1 and 52')
+    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 140) THEN RAISE(ABORT, 'File slot must be between 1 and 140')
+    WHEN (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month OR OLD.archive_week IS NOT NEW.archive_week)
+      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week AND id <> OLD.id) >= 140
+      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 140 files')
+    WHEN (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month)
+      AND (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) > 0
+      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND id <> OLD.id)
+        >= (SELECT capacity FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month)
+      THEN RAISE(ABORT, 'Month BIN has reached its maximum capacity (560 or 700 files)')
+    WHEN (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month)
+      AND (SELECT COUNT(*) FROM arms_month_bins WHERE year=NEW.archive_year AND month=NEW.archive_month) = 0
+      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND id <> OLD.id) >= 700
+      THEN RAISE(ABORT, 'Month BIN has reached the maximum capacity of 700 files')
+  END;
+END;
+`);
+
 // Place legacy records into the new month/week view without changing their BIN.
+// Uses month-based week numbering (140 slots per week folder) consistent with
+// the W01-W52 scheme.
 const legacyRecords = sqlite.prepare(`SELECT id,location_id,created_at FROM records
   WHERE archive_year IS NULL OR archive_month IS NULL OR archive_week IS NULL OR file_sequence IS NULL
   ORDER BY location_id,created_at,id`).all();
@@ -568,11 +636,18 @@ for (const record of legacyRecords) {
   const key = `${record.location_id || 'unassigned'}:${year}:${month}`;
   const sequence = (legacySlotCounts.get(key) || 0) + 1;
   legacySlotCounts.set(key, sequence);
-  updateLegacySlot.run(year,month,Math.min(4,Math.ceil(sequence/7)),((sequence-1)%7)+1,record.id);
+  const { startWeek, endWeek } = getMonthWeekRange(year, month);
+  const week = Math.min(endWeek, startWeek + Math.floor((sequence - 1) / 140));
+  updateLegacySlot.run(year,month,week,((sequence - 1) % 140) + 1,record.id);
 }
+
 for (const bin of sqlite.prepare(`SELECT location_id,archive_year,archive_month,COUNT(*) AS n FROM records
   WHERE archive_year IS NOT NULL GROUP BY location_id,archive_year,archive_month`).all()) {
-  const isArchived = bin.n >= 28;
+  // Capacity-based status: Archived only when the month BIN actually holds
+  // its full capacity (560/700 files). Stale seals below capacity flip back
+  // to Open; archived_at is preserved for genuine seals.
+  const capacity = getMonthCapacity(bin.archive_year, bin.archive_month);
+  const isArchived = capacity > 0 && bin.n >= capacity;
   sqlite.prepare(`UPDATE records SET month_bin_status=?
     WHERE location_id IS ? AND archive_year=? AND archive_month=?`).run(isArchived ? 'Archived' : 'Open',bin.location_id,bin.archive_year,bin.archive_month);
   if (bin.location_id) {
@@ -581,54 +656,11 @@ for (const bin of sqlite.prepare(`SELECT location_id,archive_year,archive_month,
       ON CONFLICT(location_id,archive_year,archive_month) DO UPDATE SET
         status=excluded.status,
         file_count=excluded.file_count,
-        archived_at=COALESCE(month_bin_archives.archived_at, excluded.archived_at)`).run(
+        archived_at=CASE WHEN excluded.status='Archived' THEN COALESCE(month_bin_archives.archived_at, excluded.archived_at) ELSE NULL END`).run(
       bin.location_id, bin.archive_year, bin.archive_month, isArchived ? 'Archived' : 'Open', bin.n, isArchived ? 'Archived' : 'Open'
     );
   }
 }
-
-sqlite.exec(`
-CREATE UNIQUE INDEX IF NOT EXISTS records_bin_slot_unique
-  ON records(location_id, archive_year, archive_month, archive_week, file_sequence)
-  WHERE location_id IS NOT NULL AND archive_year IS NOT NULL AND archive_month IS NOT NULL AND archive_week IS NOT NULL AND file_sequence IS NOT NULL;
-CREATE TRIGGER IF NOT EXISTS records_enforce_week_capacity_insert
-  BEFORE INSERT ON records
-  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL AND NEW.archive_week IS NOT NULL
-BEGIN
-  SELECT CASE
-    WHEN NEW.archive_week < 1 THEN RAISE(ABORT, 'Archive week must be a positive number')
-    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 140) THEN RAISE(ABORT, 'File slot must be between 1 and 140')
-    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week) >= 140
-      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 140 files')
-  END;
-END;
-CREATE TRIGGER IF NOT EXISTS records_enforce_month_capacity_insert
-  BEFORE INSERT ON records
-  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL
-BEGIN
-  SELECT CASE
-    WHEN (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month) >= 700
-      THEN RAISE(ABORT, 'Month BIN has reached the maximum capacity of 700 files')
-  END;
-END;
-CREATE TRIGGER IF NOT EXISTS records_enforce_week_capacity_update
-  BEFORE UPDATE OF location_id, archive_year, archive_month, archive_week, file_sequence ON records
-  WHEN NEW.location_id IS NOT NULL AND NEW.archive_year IS NOT NULL AND NEW.archive_month IS NOT NULL AND NEW.archive_week IS NOT NULL
-    AND (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month OR OLD.archive_week IS NOT NEW.archive_week OR OLD.file_sequence IS NOT NEW.file_sequence)
-BEGIN
-  SELECT CASE
-    WHEN OLD.physical_status = 'Borrowed' THEN RAISE(ABORT, 'A borrowed file is locked to its physical BIN slot until returned')
-    WHEN NEW.archive_week < 1 OR NEW.archive_week > 4 THEN RAISE(ABORT, 'Archive week must be between 1 and 4')
-    WHEN NEW.file_sequence IS NOT NULL AND (NEW.file_sequence < 1 OR NEW.file_sequence > 7) THEN RAISE(ABORT, 'File slot must be between 1 and 7')
-    WHEN (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month OR OLD.archive_week IS NOT NEW.archive_week)
-      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND archive_week = NEW.archive_week AND id <> OLD.id) >= 7
-      THEN RAISE(ABORT, 'Week folder has reached the maximum capacity of 7 files')
-    WHEN (OLD.location_id IS NOT NEW.location_id OR OLD.archive_year IS NOT NEW.archive_year OR OLD.archive_month IS NOT NEW.archive_month)
-      AND (SELECT COUNT(*) FROM records WHERE location_id = NEW.location_id AND archive_year = NEW.archive_year AND archive_month = NEW.archive_month AND id <> OLD.id) >= 28
-      THEN RAISE(ABORT, 'Month Year BIN is archived at 28/28 files')
-  END;
-END;
-`);
 
 // Ensure the documented local administrator can authenticate. Preserve a
 // working password hash and only replace missing/invalid credentials.

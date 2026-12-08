@@ -1,20 +1,31 @@
-// Shared helpers for continuous 2027 calendar-week scheme (W01-W52).
+// Shared helpers for the month-based continuous week scheme (W01-W52).
 
-export const MAX_FILES_PER_WEEK = 140; // 140 files per continuous calendar week
+export const MAX_FILES_PER_WEEK = 140; // 140 files per week folder
 
-/** Returns ISO week number (1-52/53) for a date. */
-export function getIsoWeek(date: Date): number {
-  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-  return Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-}
+/**
+ * Returns the continuous week range [startWeek, endWeek] for a month in a
+ * year. Week folders belong to the calendar year (W01-W52), NOT ISO weeks:
+ * January always starts at W01 (never spills into the previous year's W53)
+ * and December always ends at W52. Each month covers 4 or 5 weeks and the
+ * 12 months total exactly 52. Must mirror api/_lib/core.js.
+ */
+const CUMULATIVE_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+const isLeapYear = (year: number): boolean =>
+  (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+const daysBeforeMonth = (year: number, month: number): number => {
+  const days = CUMULATIVE_DAYS[month - 1];
+  return month > 2 && isLeapYear(year) ? days + 1 : days;
+};
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const daysInMonthOf = (year: number, month: number): number =>
+  month === 2 ? (isLeapYear(year) ? 29 : 28) : DAYS_IN_MONTH[month - 1];
 
-/** Returns the continuous week range [startWeek, endWeek] for a month in a year. */
 export function getMonthWeekRange(year: number, month: number): { startWeek: number; endWeek: number } {
-  const firstOfMonth = new Date(year, month - 1, 1);
-  const lastOfMonth = new Date(year, month, 0);
-  return { startWeek: getIsoWeek(firstOfMonth), endWeek: getIsoWeek(lastOfMonth) };
+  const daysBefore = daysBeforeMonth(year, month);
+  const daysThrough = daysBefore + daysInMonthOf(year, month);
+  const startWeek = Math.floor(daysBefore / 7) + 1;
+  const endWeek = Math.max(startWeek, Math.floor(daysThrough / 7));
+  return { startWeek, endWeek };
 }
 
 /** Formats a BIN slot label, e.g. "INB2703W09 -> Slot 007". */

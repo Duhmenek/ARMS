@@ -780,10 +780,10 @@ export default async function handler(req, res) {
       if (trackType) locQuery.eq('track_type', trackType);
       const [locRows, archives, monthRecs] = await Promise.all([
         run(locQuery),
-        run(sb.from('month_bin_archives').select('location_id,status').eq('archive_year', year).eq('archive_month', month)),
+        run(sb.from('month_bin_archives').select('location_id,status,file_count').eq('archive_year', year).eq('archive_month', month)),
         run(sb.from('records').select('location_id,archive_week').eq('archive_year', year).eq('archive_month', month)),
       ]);
-      const archiveMap = new Map(archives.map(a => [a.location_id, a.status]));
+      const archiveMap = new Map(archives.map(a => [a.location_id, a]));
       const counts = new Map();
       for (const r of monthRecs) {
         if (!r.location_id) continue;
@@ -807,7 +807,11 @@ export default async function handler(req, res) {
       const monthNum = String(month).padStart(2, '0');
       const locations = locRows.map(location => {
         const monthCount = counts.get(location.id)?.month || 0;
-        const isArchived = archiveMap.get(location.id) === 'Archived' || monthCount >= monthCapacity;
+        // Archived only at true capacity (560/700 files); stale archive rows
+        // with a below-capacity file_count never block the month.
+        const archive = archiveMap.get(location.id);
+        const isArchived = monthCount >= monthCapacity ||
+          (archive?.status === 'Archived' && Number(archive.file_count || 0) >= monthCapacity);
         const track_type = location.track_type || 'Inbound';
         const occupied = occupiedMap.get(location.id) || 0;
         const locationWeekCounts = counts.get(location.id)?.weeks || {};
