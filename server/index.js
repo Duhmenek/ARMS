@@ -28,17 +28,31 @@ const hashToken = value => crypto.createHash('sha256').update(value).digest('hex
 const userView = user => ({ id:user.id, name:user.full_name, email:user.email, role:user.role, roleTitle:user.role_title, department:user.department, status:user.status || 'active' });
 const blankBatchRow = () => ({batchCode:'',mfgDate:'',sap:'',plCoi:'',sledExp:''});
 const blankBreakdown = () => ({bagsPerPallet:'',palletsUsed:'',weightPerBag:'',totalQuantity:''});
+const blankBreakdownBox = () => ({bagsPerPallet:'',palletsUsed:'',qtyPerBag:'',breakdownQty:''});
 const parseJson = (value, fallback) => { try { return JSON.parse(value); } catch { return fallback; } };
 const mapLogEntry = row => {
   const batches=parseJson(row.batch_details,{left:[],right:[]});
   const breakdown=parseJson(row.breakdown_data,{left:{},right:{}});
   const normalizeRows=side=>Array.from({length:3},(_,index)=>({...blankBatchRow(),...(Array.isArray(batches?.[side])?batches[side][index]:{})}));
-  const normalizeBreakdown=side=>({...blankBreakdown(),...(breakdown?.[side]||{})});
+  const normalizeBreakdown=side=>{
+    const raw=breakdown?.[side]||{};
+    const base={...blankBreakdown(),...raw};
+    // ATR 4-box layout (2 boxes per side). Legacy single-box entries are
+    // projected onto box 1 so old rows still render in the new form.
+    const rawBoxes=Array.isArray(raw.boxes)&&raw.boxes.length
+      ? raw.boxes
+      : [{bagsPerPallet:base.bagsPerPallet,palletsUsed:base.palletsUsed,qtyPerBag:base.weightPerBag,breakdownQty:base.totalQuantity},{}];
+    const boxes=Array.from({length:2},(_,index)=>({...blankBreakdownBox(),...(rawBoxes[index]||{})}));
+    return {...base,boxes,totalQty:base.totalQty||''};
+  };
+  // ATR header/signatory fields live in batch_details.meta (no dedicated columns).
+  const meta=batches&&typeof batches==='object'&&!Array.isArray(batches)?(batches.meta||{}):{};
   return {
     id:row.id,uniqueCode:row.unique_code,transactionType:row.transaction_type,materialNumber:row.material_number,
     locationId:row.storage_location_id||"",
     materialDescription:row.material_description,date:row.gr_date,po:row.po,drInvNumber:row.dr_inv_number,
     proNumber:row.pro_number,vamNumber:row.vam_number,plateNumber:row.plate_number,operator:row.operator,
+    plant:meta.plant||"",testWeight:meta.testWeight||"",materialDoc:meta.materialDoc||"",deliveryBy:meta.deliveryBy||"",postedBy:meta.postedBy||"",
     // Outbound ADSIA Activity Report fields (ALI-LFS-OPS-25-008 REV 00)
     destination:row.destination||"",shippingLine:row.shipping_line||"",trucker:row.trucker||"",
     vanPlateNumber:row.van_plate_number||"",cyLocation:row.cy_location||"",vanType:row.van_type||"WV",
@@ -735,6 +749,16 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
       };
     });
   }
+  // ATR header/signatory fields (plant, test weight, material doc, delivery
+  // by, posted by) ride inside batch_details.meta - no dedicated columns.
+  // Merge with the stored meta so re-archiving never wipes existing values.
+  const priorBatches=parseJson(prior.batch_details,{});
+  const priorMeta=priorBatches&&typeof priorBatches==='object'&&!Array.isArray(priorBatches)?(priorBatches.meta||{}):{};
+  const meta={...priorMeta};
+  for (const key of ['plant','testWeight','materialDoc','deliveryBy','postedBy']) {
+    if (input[key]!==undefined) meta[key]=String(input[key]||'').trim().slice(0,200);
+  }
+  batchDetails.meta=meta;
   const normalizeNumber=(value,label)=>{
     const text=String(value??'').trim();
     if(!text) return '';
@@ -747,12 +771,32 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
     breakdown={};
     for(const side of ['left','right']){
       const raw=input.breakdown?.[side]||{};
-      const bagsPerPallet=normalizeNumber(raw.bagsPerPallet,'No. of Bags / Pallet');
-      const palletsUsed=normalizeNumber(raw.palletsUsed,'No. of Pallets Used');
-      const weightPerBag=normalizeNumber(raw.weightPerBag,'Weight / Bag');
-      const autoTotal=bagsPerPallet!==''&&palletsUsed!==''&&weightPerBag!==''
-        ? String(Number(bagsPerPallet)*Number(palletsUsed)*Number(weightPerBag)) : '';
-      breakdown[side]={bagsPerPallet,palletsUsed,weightPerBag,totalQuantity:normalizeNumber(raw.totalQuantity,'Total Quantity')||autoTotal};
+      // ATR 4-box layout: each box multiplies bags/pallet × pallets × qty/bag.
+      const rawBoxes=Array.isArray(raw.boxes)?raw.boxes:[];
+      const boxes=Array.from({length:2},(_,index)=>{
+        const box=rawBoxes[index]||{};
+        const boxBags=normalizeNumber(box.bagsPerPallet,'No. of Bags / Pallet');
+        const boxPallets=normalizeNumber(box.palletsUsed,'No. of Pallets Used');
+        const boxQtyPerBag=normalizeNumber(box.qtyPerBag,'Qty / Bag');
+        const autoQty=boxBags!==''&&boxPallets!==''&&boxQtyPerBag!==''
+          ? String(Number(boxBags)*Number(boxPallets)*Number(boxQtyPerBag)) : '';
+        return {bagsPerPallet:boxBags,palletsUsed:boxPallets,qtyPerBag:boxQtyPerBag,breakdownQty:normalizeNumber(box.breakdownQty,'Breakdown Qty')||autoQty};
+      });
+      // Legacy single-box shape stays in sync for old clients/reports;
+      // when the legacy inputs are absent, mirror box 1 of the ATR layout.
+      const firstBox=boxes[0];
+      const legacyBags=normalizeNumber(raw.bagsPerPallet,'No. of Bags / Pallet')||firstBox.bagsPerPallet;
+      const legacyPallets=normalizeNumber(raw.palletsUsed,'No. of Pallets Used')||firstBox.palletsUsed;
+      const legacyWeight=normalizeNumber(raw.weightPerBag,'Weight / Bag')||firstBox.qtyPerBag;
+      const legacyAuto=legacyBags!==''&&legacyPallets!==''&&legacyWeight!==''
+        ? String(Number(legacyBags)*Number(legacyPallets)*Number(legacyWeight)) : '';
+      const boxesSum=boxes.reduce((sum,box)=>sum+(Number(box.breakdownQty)||0),0);
+      breakdown[side]={
+        bagsPerPallet:legacyBags,palletsUsed:legacyPallets,weightPerBag:legacyWeight,
+        totalQuantity:normalizeNumber(raw.totalQuantity,'Total Quantity')||legacyAuto||firstBox.breakdownQty,
+        boxes,
+        totalQty:normalizeNumber(raw.totalQty,'Total Qty')||(boxesSum?String(boxesSum):''),
+      };
     }
   } catch(error) { return res.status(400).json({error:error.message}); }
 
@@ -765,7 +809,10 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
       .run(conditions.materialCondition||null,conditions.truckCvCondition||null,conditions.noInfestation||null,conditions.truckCvOdor||null,conditions.truckCvSeal||null,
         times.gateIn||null,times.unloadingStart||null,times.unloadingEnd||null,dwellMinutes,JSON.stringify(batchDetails),JSON.stringify(breakdown),remarks,prior.id);
 
-    const totalPallets=['left','right'].reduce((sum,side)=>sum+(Number(breakdown[side].palletsUsed)||0),0);
+    const totalPallets=['left','right'].reduce((sum,side)=>{
+      const boxesPallets=breakdown[side].boxes.reduce((acc,box)=>acc+(Number(box.palletsUsed)||0),0);
+      return sum+(boxesPallets||Number(breakdown[side].palletsUsed)||0);
+    },0);
     const existingRecord=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(prior.unique_code);
     const recordId=existingRecord?.id||uuid();
     const locationId=input.locationId||existingRecord?.location_id;

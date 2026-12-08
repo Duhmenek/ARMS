@@ -152,6 +152,8 @@
   #arms-print-sheet section { overflow: visible !important; }
   #arms-print-sheet table { min-width: 0 !important; width: 100% !important; }
   #arms-print-sheet thead { display: table-header-group !important; }
+  /* Inbound Authority to Receive prints portrait; outbound stays landscape. */
+  #arms-print-sheet.arms-print-inbound { page: arms-portrait; }
   .log-entry-print-modal,
   .log-entry-print-panel,
   .arms-print-scroll-wrap,

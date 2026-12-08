@@ -103,20 +103,35 @@ export async function addActivity(user, type, title, description, armsRef = null
 // ---------------------------------------------------------------------------
 // Mappers (verbatim shapes from server/index.js)
 // ---------------------------------------------------------------------------
-const parseJson = (value, fallback) => { try { return JSON.parse(value); } catch { return fallback; } };
+export const parseJson = (value, fallback) => { try { return JSON.parse(value); } catch { return fallback; } };
 const blankBatchRow = () => ({ batchCode: '', mfgDate: '', sap: '', plCoi: '', sledExp: '' });
 const blankBreakdown = () => ({ bagsPerPallet: '', palletsUsed: '', weightPerBag: '', totalQuantity: '' });
+const blankBreakdownBox = () => ({ bagsPerPallet: '', palletsUsed: '', qtyPerBag: '', breakdownQty: '' });
 
 export const mapLogEntry = row => {
   const batches = parseJson(row.batch_details, { left: [], right: [] });
   const breakdown = parseJson(row.breakdown_data, { left: {}, right: {} });
   const normalizeRows = side => Array.from({ length: 3 }, (_, index) => ({ ...blankBatchRow(), ...(Array.isArray(batches?.[side]) ? batches[side][index] : {}) }));
-  const normalizeBreakdown = side => ({ ...blankBreakdown(), ...(breakdown?.[side] || {}) });
+  const normalizeBreakdown = side => {
+    const raw = breakdown?.[side] || {};
+    const base = { ...blankBreakdown(), ...raw };
+    // ATR 4-box layout (2 boxes per side). Legacy single-box entries are
+    // projected onto box 1 so old rows still render in the new form.
+    const rawBoxes = Array.isArray(raw.boxes) && raw.boxes.length
+      ? raw.boxes
+      : [{ bagsPerPallet: base.bagsPerPallet, palletsUsed: base.palletsUsed, qtyPerBag: base.weightPerBag, breakdownQty: base.totalQuantity }, {}];
+    const boxes = Array.from({ length: 2 }, (_, index) => ({ ...blankBreakdownBox(), ...(rawBoxes[index] || {}) }));
+    return { ...base, boxes, totalQty: base.totalQty || '' };
+  };
+  // ATR header/signatory fields live in batch_details.meta (no dedicated columns).
+  const meta = batches && typeof batches === 'object' && !Array.isArray(batches) ? (batches.meta || {}) : {};
   return {
     id: row.id, uniqueCode: row.unique_code, transactionType: row.transaction_type, materialNumber: row.material_number,
     locationId: row.storage_location_id || '',
     materialDescription: row.material_description, date: row.gr_date, po: row.po, drInvNumber: row.dr_inv_number,
     proNumber: row.pro_number, vamNumber: row.vam_number, plateNumber: row.plate_number, operator: row.operator,
+    plant: meta.plant || '', testWeight: meta.testWeight || '', materialDoc: meta.materialDoc || '',
+    deliveryBy: meta.deliveryBy || '', postedBy: meta.postedBy || '',
     destination: row.destination || '', shippingLine: row.shipping_line || '', trucker: row.trucker || '',
     vanPlateNumber: row.van_plate_number || '', cyLocation: row.cy_location || '', vanType: row.van_type || 'WV',
     sealNumber: row.seal_number || '', foNumber: row.fo_number || '', activityType: row.activity_type || 'STRIPPING/UNLOADING',

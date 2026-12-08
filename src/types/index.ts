@@ -166,6 +166,12 @@ export interface LogEntry {
   vamNumber: string;
   plateNumber: string;
   operator?: string;
+  // Inbound ATR form fields (ALI-LFS-OPS-25-003 REV 00) - persisted in batch_details JSON meta
+  plant?: string;                 // PLANT (sub-header cell)
+  testWeight?: string;            // TEST WEIGHT signatory box
+  materialDoc?: string;           // MATERIAL DOC signatory box
+  deliveryBy?: string;            // DELIVERY BY (Trucker's Representative)
+  postedBy?: string;              // POSTED BY
   materialCondition: 'OK' | 'NOT OK' | '' | null;
   truckCvCondition: 'OK' | 'NOT OK' | '' | null;
   noInfestation: 'OK' | 'NOT OK' | '' | null;
@@ -235,11 +241,22 @@ export interface LogEntryBatchRow {
   sledExp: string;
 }
 
+export interface LogEntryBreakdownBox {
+  bagsPerPallet: string;
+  palletsUsed: string;
+  qtyPerBag: string;
+  breakdownQty: string;
+}
+
 export interface LogEntryBreakdown {
   bagsPerPallet: string;
   palletsUsed: string;
   weightPerBag: string;
   totalQuantity: string;
+  // ATR 4-box layout: 2 boxes per side. Synthesized from the legacy single-box
+  // fields (bagsPerPallet/palletsUsed/weightPerBag/totalQuantity) when absent.
+  boxes: LogEntryBreakdownBox[];
+  totalQty: string;
 }
 
 export interface StorageLocationOption {
@@ -278,6 +295,12 @@ export interface LogEntryCompletionInput {
   plateNumber?: string;
   operator?: string;
   po?: string;
+  // Inbound ATR form fields (ALI-LFS-OPS-25-003 REV 00)
+  plant?: string;                 // PLANT (sub-header cell)
+  testWeight?: string;            // TEST WEIGHT signatory box
+  materialDoc?: string;           // MATERIAL DOC signatory box
+  deliveryBy?: string;            // DELIVERY BY (Trucker's Representative)
+  postedBy?: string;              // POSTED BY
   materialCondition: 'OK' | 'NOT OK' | '';
   truckCvCondition: 'OK' | 'NOT OK' | '';
   noInfestation: 'OK' | 'NOT OK' | '';
