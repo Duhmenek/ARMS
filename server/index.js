@@ -218,6 +218,22 @@ function formatSlotLabel(location, year, month, week, sequence) {
   return `${binCode} -> Slot ${String(sequence || 1).padStart(3, '0')}`;
 }
 
+/**
+ * Normalize an incoming BIN reference (bin_id / storage_location_id / locationId).
+ * Empty or placeholder values ("", "none", "unassigned", "Select BIN",
+ * "ASSIGN BIN LATER (OPTIONAL)", ...) become null so the caller can bypass the
+ * storage_locations lookup completely — BIN selection is always optional.
+ */
+const BIN_UNSET_VALUES = new Set([
+  '', 'none', 'null', 'undefined', 'unassigned', 'n/a', 'na', '-',
+  'select bin', 'select a bin', 'assign bin', 'assign bin later', 'assign bin later (optional)',
+]);
+function normalizeBinId(value) {
+  const text = String(value ?? '').trim();
+  if (!text || BIN_UNSET_VALUES.has(text.toLowerCase())) return null;
+  return text;
+}
+
 const MAX_FILES_PER_WEEK = 140;
 
 function getIsoWeek(date) {
@@ -426,10 +442,18 @@ function saveRecord(input, user, id = uuid()) {
   if (!['Inbound','Outbound'].includes(input.transactionType)) throw new Error('Transaction must be Inbound or Outbound');
   input.armsRef ||= generateArmsRef(input.transactionType);
   const prior = db.prepare('SELECT * FROM records WHERE id=?').get(id);
-  const locationId = input.locationId || (prior?.location_id && !input.location?.zone ? prior.location_id : (input.location?.zone && input.location?.shelf && input.location?.folder ? upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY) : ''));
-  if (!locationId) throw new Error('Select a configured BIN before publishing this record');
-  const location = db.prepare('SELECT * FROM storage_locations WHERE id=?').get(locationId);
-  if (!location) throw new Error('Select a configured BIN');
+  // BIN is optional: an unset/placeholder value stays empty (cleared for the
+  // record) and never triggers a storage_locations lookup or an error. A stale
+  // BIN id that no longer exists is cleared to null instead of throwing.
+  const requestedBin = input.locationId === undefined ? undefined : normalizeBinId(input.locationId);
+  let locationId = requestedBin !== undefined
+    ? (requestedBin || '')
+    : (prior?.location_id && !input.location?.zone ? prior.location_id : (input.location?.zone && input.location?.shelf && input.location?.folder ? upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY) : ''));
+  let location = null;
+  if (locationId) {
+    location = db.prepare('SELECT * FROM storage_locations WHERE id=?').get(locationId);
+    if (!location) locationId = ''; // stale BIN → save cleanly with bin_id null
+  }
   const reqYear = input.archiveYear !== undefined && input.archiveYear !== '' ? Number(input.archiveYear) : undefined;
   const reqMonth = input.archiveMonth !== undefined && input.archiveMonth !== '' ? Number(input.archiveMonth) : undefined;
   const reqWeek = input.archiveWeek !== undefined && input.archiveWeek !== '' ? Number(input.archiveWeek) : undefined;
@@ -442,16 +466,18 @@ function saveRecord(input, user, id = uuid()) {
       (reqSeq !== undefined && reqSeq !== prior.file_sequence);
     if (slotChanged) throw new Error('A borrowed file must be returned before its BIN or slot can be changed');
   }
-  const sameSlot = prior && prior.location_id === locationId && prior.archive_year && prior.archive_month && prior.archive_week && prior.file_sequence &&
+  const sameSlot = locationId && prior && prior.location_id === locationId && prior.archive_year && prior.archive_month && prior.archive_week && prior.file_sequence &&
     (reqYear === undefined || reqYear === prior.archive_year) &&
     (reqMonth === undefined || reqMonth === prior.archive_month) &&
     (reqWeek === undefined || reqWeek === prior.archive_week) &&
     (reqSeq === undefined || reqSeq === prior.file_sequence);
-  const slot = sameSlot
-    ? { year: prior.archive_year, month: prior.archive_month, week: prior.archive_week, sequence: prior.file_sequence }
-    : allocateMonthSlot(locationId, id, { year: reqYear, month: reqMonth, week: reqWeek, sequence: reqSeq });
-  const locationCode = `${location.zone}-${location.shelf}-${location.folder}`;
-  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.materialDescription || '',input.vendorSiteNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId,locationCode,input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name,slot.year,slot.month,slot.week,slot.sequence];
+  const slot = !locationId
+    ? { year: null, month: null, week: null, sequence: null }
+    : sameSlot
+      ? { year: prior.archive_year, month: prior.archive_month, week: prior.archive_week, sequence: prior.file_sequence }
+      : allocateMonthSlot(locationId, id, { year: reqYear, month: reqMonth, week: reqWeek, sequence: reqSeq });
+  const locationCode = location ? `${location.zone}-${location.shelf}-${location.folder}` : '';
+  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.materialDescription || '',input.vendorSiteNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId||null,locationCode,input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name,slot.year,slot.month,slot.week,slot.sequence];
   const tx = db.transaction(() => {
     if (prior) {
       db.prepare(`UPDATE records SET arms_ref=?,transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vendor_site_number=?,vendor_site_no=?,vam_number=?,freight_order=?,num_packages=?,operator=?,encoder=?,checker=?,plate_number=?,location_id=?,location_code=?,retention_date=?,retention_status=?,remarks=?,status=?,assigned_custodian=?,custodian=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...fields,id);
@@ -461,7 +487,7 @@ function saveRecord(input, user, id = uuid()) {
     }
     for (const batch of input.lineItems || []) db.prepare('INSERT INTO record_batches(id,record_id,batch_code,prod_date,exp_date,quantity) VALUES(?,?,?,?,?,?)').run(uuid(),id,batch.batchCode||'',batch.prodDate||'',batch.expDate||'',batch.quantity||'');
     if (prior?.location_id && prior.archive_year && prior.archive_month) refreshMonthBinStatus(prior.location_id,prior.archive_year,prior.archive_month,user);
-    refreshMonthBinStatus(locationId,slot.year,slot.month,user);
+    if (locationId && slot.year && slot.month) refreshMonthBinStatus(locationId,slot.year,slot.month,user);
   });
   tx();
   return id;
@@ -670,8 +696,12 @@ app.post('/api/private/log-entries', (req,res) => {
     if (missing.length) return res.status(400).json({ error: "Complete all required fields: " + missing.join(", ") });
   }
 
-  const locationId = String(input.locationId || "").trim() || null;
-  if (locationId && !db.prepare("SELECT id FROM storage_locations WHERE id=?").get(locationId)) return res.status(400).json({ error: "Selected BIN no longer exists" });
+  // BIN is optional: empty/placeholder values normalize to null and skip the
+  // storage_locations lookup; a stale BIN id is cleared to null, not an error.
+  let locationId = normalizeBinId(input.locationId);
+  if (locationId && !db.prepare("SELECT id FROM storage_locations WHERE id=?").get(locationId)) {
+    locationId = null;
+  }
 
   const create = db.transaction(() => {
     const uniqueCode = nextLogUniqueCode();
@@ -886,10 +916,16 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
     },0);
     const existingRecord=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(prior.unique_code);
     const recordId=existingRecord?.id||uuid();
-    const locationId=input.locationId||existingRecord?.location_id;
-    if(!locationId)throw new Error('Select a configured BIN before saving this archived file');
-    const location=db.prepare('SELECT * FROM storage_locations WHERE id=?').get(locationId);
-    if(!location)throw new Error('Selected BIN no longer exists');
+    // BIN is optional when archiving a log entry: keep an existing valid BIN
+    // when the user leaves it unselected, clear a stale one to null, and never
+    // block the save. The physical file stays "awaiting physical archiving"
+    // (location_id null) until a BIN is assigned later.
+    let locationId=normalizeBinId(input.locationId)||existingRecord?.location_id||null;
+    let location=null;
+    if(locationId){
+      location=db.prepare('SELECT * FROM storage_locations WHERE id=?').get(locationId);
+      if(!location)locationId=null; // stale BIN → clear instead of throwing
+    }
     const reqYear=input.archiveYear!==undefined&&input.archiveYear!==''?Number(input.archiveYear):undefined;
     const reqMonth=input.archiveMonth!==undefined&&input.archiveMonth!==''?Number(input.archiveMonth):undefined;
     const reqWeek=input.archiveWeek!==undefined&&input.archiveWeek!==''?Number(input.archiveWeek):undefined;
@@ -900,26 +936,29 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
         (reqWeek!==undefined&&reqWeek!==existingRecord.archive_week);
       if(slotChanged)throw new Error('Return the borrowed file before changing its BIN or week slot');
     }
-    const sameSlot=existingRecord&&existingRecord.location_id===locationId&&existingRecord.archive_year&&existingRecord.archive_month&&existingRecord.archive_week&&existingRecord.file_sequence&&
+    const sameSlot=locationId&&existingRecord&&existingRecord.location_id===locationId&&existingRecord.archive_year&&existingRecord.archive_month&&existingRecord.archive_week&&existingRecord.file_sequence&&
       (reqYear===undefined||reqYear===existingRecord.archive_year)&&
       (reqMonth===undefined||reqMonth===existingRecord.archive_month)&&
       (reqWeek===undefined||reqWeek===existingRecord.archive_week);
-    const slot=sameSlot
-      ? {year:existingRecord.archive_year,month:existingRecord.archive_month,week:existingRecord.archive_week,sequence:existingRecord.file_sequence}
-      : allocateMonthSlot(locationId,recordId,{year:reqYear,month:reqMonth,week:reqWeek});
+    const slot=!locationId
+      ? {year:null,month:null,week:null,sequence:null}
+      : sameSlot
+        ? {year:existingRecord.archive_year,month:existingRecord.archive_month,week:existingRecord.archive_week,sequence:existingRecord.file_sequence}
+        : allocateMonthSlot(locationId,recordId,{year:reqYear,month:reqMonth,week:reqWeek});
+    const slotLabel=location?`${location.zone}-${location.shelf}-${location.folder}`:'';
     const recordFields=[prior.transaction_type,prior.material_document||prior.dr_inv_number,prior.po,prior.gr_date,prior.material_number,prior.material_description,prior.vam_number,Math.round(totalPallets),prior.operator,req.user.name,prior.plate_number,remarks,req.user.name,req.user.name];
     if(existingRecord){
       db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=?,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',archive_status='Archived',assigned_custodian=?,custodian=?,location_id=?,location_code=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-        .run(...recordFields.slice(0,12),...recordFields.slice(12),locationId,`${location.zone}-${location.shelf}-${location.folder}`,slot.year,slot.month,slot.week,slot.sequence,recordId);
+        .run(...recordFields.slice(0,12),...recordFields.slice(12),locationId,slotLabel,slot.year,slot.month,slot.week,slot.sequence,recordId);
       db.prepare('DELETE FROM record_batches WHERE record_id=?').run(recordId);
     } else {
       db.prepare(`INSERT INTO records
         (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,archive_status,assigned_custodian,custodian,location_id,location_code,archive_year,archive_month,archive_week,file_sequence)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Available','Archived',?,?,?,?,?,?,?,?)`)
-        .run(recordId,prior.unique_code,...recordFields.slice(0,12),...recordFields.slice(12),locationId,`${location.zone}-${location.shelf}-${location.folder}`,slot.year,slot.month,slot.week,slot.sequence);
+        .run(recordId,prior.unique_code,...recordFields.slice(0,12),...recordFields.slice(12),locationId,slotLabel,slot.year,slot.month,slot.week,slot.sequence);
     }
     db.prepare('UPDATE log_entries SET storage_location_id=? WHERE id=?').run(locationId,prior.id);
-    refreshMonthBinStatus(locationId,slot.year,slot.month,req.user);
+    if(locationId&&slot.year&&slot.month) refreshMonthBinStatus(locationId,slot.year,slot.month,req.user);
     if(existingRecord?.location_id&&(existingRecord.location_id!==locationId||existingRecord.archive_year!==slot.year||existingRecord.archive_month!==slot.month)){
       refreshMonthBinStatus(existingRecord.location_id,existingRecord.archive_year,existingRecord.archive_month,req.user);
     }

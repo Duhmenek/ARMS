@@ -344,6 +344,22 @@ export async function listStorageLocations(yearInput, monthInput, trackType) {
   });
 }
 
+/**
+ * Normalize an incoming BIN reference (bin_id / storage_location_id / locationId).
+ * Empty or placeholder values ("", "none", "unassigned", "Select BIN",
+ * "ASSIGN BIN LATER (OPTIONAL)", ...) become null so the caller can bypass the
+ * storage_locations lookup completely — BIN selection is always optional.
+ */
+const BIN_UNSET_VALUES = new Set([
+  '', 'none', 'null', 'undefined', 'unassigned', 'n/a', 'na', '-',
+  'select bin', 'select a bin', 'assign bin', 'assign bin later', 'assign bin later (optional)',
+]);
+export function normalizeBinId(value) {
+  const text = String(value ?? '').trim();
+  if (!text || BIN_UNSET_VALUES.has(text.toLowerCase())) return null;
+  return text;
+}
+
 export async function allocateMonthSlot(locationId, excludeId = '', options = {}) {
   if (!locationId) throw httpError(400, 'Select a BIN before archiving this file');
   const location = await run(sb.from('storage_locations').select('id, track_type').eq('id', locationId).maybeSingle());
@@ -484,10 +500,18 @@ export async function saveRecord(input, user, id = uuid()) {
   if (!['Inbound', 'Outbound'].includes(input.transactionType)) throw httpError(400, 'Transaction must be Inbound or Outbound');
   input.armsRef ||= await generateArmsRef(input.transactionType);
   const prior = await run(sb.from('records').select('*').eq('id', id).maybeSingle());
-  const locationId = input.locationId || (prior?.location_id && !input.location?.zone ? prior.location_id : (input.location?.zone && input.location?.shelf && input.location?.folder ? await upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY) : ''));
-  if (!locationId) throw httpError(400, 'Select a configured BIN before publishing this record');
-  const location = await run(sb.from('storage_locations').select('*').eq('id', locationId).maybeSingle());
-  if (!location) throw httpError(400, 'Select a configured BIN');
+  // BIN is optional: an unset/placeholder value stays empty (cleared for the
+  // record) and never triggers a storage_locations lookup or an error. A stale
+  // BIN id that no longer exists is cleared to null instead of throwing.
+  const requestedBin = input.locationId === undefined ? undefined : normalizeBinId(input.locationId);
+  let locationId = requestedBin !== undefined
+    ? (requestedBin || '')
+    : (prior?.location_id && !input.location?.zone ? prior.location_id : (input.location?.zone && input.location?.shelf && input.location?.folder ? await upsertLocation(input.location, input.folderCapacity || DEFAULT_FOLDER_CAPACITY) : ''));
+  let location = null;
+  if (locationId) {
+    location = await run(sb.from('storage_locations').select('*').eq('id', locationId).maybeSingle());
+    if (!location) locationId = ''; // stale BIN → save cleanly with bin_id null
+  }
   const reqYear = input.archiveYear !== undefined && input.archiveYear !== '' ? Number(input.archiveYear) : undefined;
   const reqMonth = input.archiveMonth !== undefined && input.archiveMonth !== '' ? Number(input.archiveMonth) : undefined;
   const reqWeek = input.archiveWeek !== undefined && input.archiveWeek !== '' ? Number(input.archiveWeek) : undefined;
@@ -500,15 +524,17 @@ export async function saveRecord(input, user, id = uuid()) {
       (reqSeq !== undefined && reqSeq !== prior.file_sequence);
     if (slotChanged) throw httpError(400, 'A borrowed file must be returned before its BIN or slot can be changed');
   }
-  const sameSlot = prior && prior.location_id === locationId && prior.archive_year && prior.archive_month && prior.archive_week && prior.file_sequence &&
+  const sameSlot = locationId && prior && prior.location_id === locationId && prior.archive_year && prior.archive_month && prior.archive_week && prior.file_sequence &&
     (reqYear === undefined || reqYear === prior.archive_year) &&
     (reqMonth === undefined || reqMonth === prior.archive_month) &&
     (reqWeek === undefined || reqWeek === prior.archive_week) &&
     (reqSeq === undefined || reqSeq === prior.file_sequence);
-  const slot = sameSlot
-    ? { year: prior.archive_year, month: prior.archive_month, week: prior.archive_week, sequence: prior.file_sequence }
-    : await allocateMonthSlot(locationId, id, { year: reqYear, month: reqMonth, week: reqWeek, sequence: reqSeq });
-  const locationCode = `${location.zone}-${location.shelf}-${location.folder}`;
+  const slot = !locationId
+    ? { year: null, month: null, week: null, sequence: null }
+    : sameSlot
+      ? { year: prior.archive_year, month: prior.archive_month, week: prior.archive_week, sequence: prior.file_sequence }
+      : await allocateMonthSlot(locationId, id, { year: reqYear, month: reqMonth, week: reqWeek, sequence: reqSeq });
+  const locationCode = location ? `${location.zone}-${location.shelf}-${location.folder}` : '';
   const payload = {
     arms_ref: input.armsRef, transaction_type: input.transactionType,
     material_doc: input.materialDoc || '', delivery_po: input.deliveryPo || '', gr_date: input.grDate || '',
@@ -517,7 +543,7 @@ export async function saveRecord(input, user, id = uuid()) {
     vam_number: input.vamNumber || '', freight_order: input.freightOrder || '',
     num_packages: Number(input.numPackages) || 0, operator: input.operator || '',
     encoder: input.encoder || user.name, checker: input.checker || '', plate_number: input.plateNumber || '',
-    location_id: locationId, location_code: locationCode,
+    location_id: locationId || null, location_code: locationCode,
     retention_date: input.retentionDate || '', retention_status: input.retentionStatus || 'Active',
     remarks: input.remarks || '', status: input.status || 'Available',
     assigned_custodian: input.assignedCustodian || user.name,
@@ -540,7 +566,9 @@ export async function saveRecord(input, user, id = uuid()) {
   if (prior?.location_id && prior.archive_year && prior.archive_month) {
     await refreshMonthBinStatus(prior.location_id, prior.archive_year, prior.archive_month, user);
   }
-  await refreshMonthBinStatus(locationId, slot.year, slot.month, user);
+  if (locationId && slot.year && slot.month) {
+    await refreshMonthBinStatus(locationId, slot.year, slot.month, user);
+  }
   return id;
 }
 

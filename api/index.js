@@ -13,7 +13,7 @@ import {
   userView, mapLogEntry, mapRequest, mapNotification, mapActivity,
   recordSelect, hydrateRecords, recordView,
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
-  formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx,
+  formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId,
 } from './_lib/core.js';
 
 const json = (res, status, payload) => {
@@ -463,10 +463,11 @@ export default async function handler(req, res) {
         const missing = required.filter(([, value]) => !String(value ?? '').trim()).map(([label]) => label);
         if (missing.length) return json(res, 400, { error: 'Complete all required fields: ' + missing.join(', ') });
       }
-      const locationId = String(input.locationId || '').trim() || null;
-      if (locationId) {
-        const exists = await run(sb.from('storage_locations').select('id').eq('id', locationId).maybeSingle());
-        if (!exists) return json(res, 400, { error: 'Selected BIN no longer exists' });
+      // BIN is optional: empty/placeholder values normalize to null and skip the
+      // storage_locations lookup; a stale BIN id is cleared to null, not an error.
+      let locationId = normalizeBinId(input.locationId);
+      if (locationId && !await run(sb.from('storage_locations').select('id').eq('id', locationId).maybeSingle())) {
+        locationId = null;
       }
       try {
         const uniqueCode = await nextLogUniqueCode();
@@ -675,10 +676,16 @@ export default async function handler(req, res) {
         }, 0);
         const existingRecord = await run(sb.from('records').select('*').eq('arms_ref', prior.unique_code).maybeSingle());
         const recordId = existingRecord?.id || uuid();
-        const archiveLocationId = input.locationId || existingRecord?.location_id;
-        if (!archiveLocationId) throw httpError(400, 'Select a configured BIN before saving this archived file');
-        const location = await run(sb.from('storage_locations').select('*').eq('id', archiveLocationId).maybeSingle());
-        if (!location) throw httpError(400, 'Selected BIN no longer exists');
+        // BIN is optional when archiving a log entry: keep an existing valid BIN
+        // when the user leaves it unselected, clear a stale one to null, and never
+        // block the save. The physical file stays "awaiting physical archiving"
+        // (location_id null) until a BIN is assigned later.
+        let archiveLocationId = normalizeBinId(input.locationId) || existingRecord?.location_id || null;
+        let location = null;
+        if (archiveLocationId) {
+          location = await run(sb.from('storage_locations').select('*').eq('id', archiveLocationId).maybeSingle());
+          if (!location) archiveLocationId = null; // stale BIN → clear instead of throwing
+        }
         const reqYear = input.archiveYear !== undefined && input.archiveYear !== '' ? Number(input.archiveYear) : undefined;
         const reqMonth = input.archiveMonth !== undefined && input.archiveMonth !== '' ? Number(input.archiveMonth) : undefined;
         const reqWeek = input.archiveWeek !== undefined && input.archiveWeek !== '' ? Number(input.archiveWeek) : undefined;
@@ -689,13 +696,15 @@ export default async function handler(req, res) {
             (reqWeek !== undefined && reqWeek !== existingRecord.archive_week);
           if (slotChanged) throw httpError(400, 'Return the borrowed file before changing its BIN or week slot');
         }
-        const sameSlot = existingRecord && existingRecord.location_id === archiveLocationId && existingRecord.archive_year && existingRecord.archive_month && existingRecord.archive_week && existingRecord.file_sequence &&
+        const sameSlot = archiveLocationId && existingRecord && existingRecord.location_id === archiveLocationId && existingRecord.archive_year && existingRecord.archive_month && existingRecord.archive_week && existingRecord.file_sequence &&
           (reqYear === undefined || reqYear === existingRecord.archive_year) &&
           (reqMonth === undefined || reqMonth === existingRecord.archive_month) &&
           (reqWeek === undefined || reqWeek === existingRecord.archive_week);
-        const slot = sameSlot
-          ? { year: existingRecord.archive_year, month: existingRecord.archive_month, week: existingRecord.archive_week, sequence: existingRecord.file_sequence }
-          : await allocateMonthSlot(archiveLocationId, recordId, { year: reqYear, month: reqMonth, week: reqWeek });
+        const slot = !archiveLocationId
+          ? { year: null, month: null, week: null, sequence: null }
+          : sameSlot
+            ? { year: existingRecord.archive_year, month: existingRecord.archive_month, week: existingRecord.archive_week, sequence: existingRecord.file_sequence }
+            : await allocateMonthSlot(archiveLocationId, recordId, { year: reqYear, month: reqMonth, week: reqWeek });
         const recordPayload = {
           transaction_type: prior.transaction_type,
           material_doc: prior.material_document || prior.dr_inv_number,
@@ -705,7 +714,7 @@ export default async function handler(req, res) {
           operator: prior.operator, encoder: auth.user.name, plate_number: prior.plate_number,
           remarks, status: 'Available', archive_status: 'Archived',
           assigned_custodian: auth.user.name, custodian: auth.user.name,
-          location_id: archiveLocationId, location_code: `${location.zone}-${location.shelf}-${location.folder}`,
+          location_id: archiveLocationId, location_code: location ? `${location.zone}-${location.shelf}-${location.folder}` : '',
           archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,
         };
         if (existingRecord) {
@@ -715,7 +724,9 @@ export default async function handler(req, res) {
           await run(sb.from('records').insert({ id: recordId, arms_ref: prior.unique_code, ...recordPayload }));
         }
         await run(sb.from('log_entries').update({ storage_location_id: archiveLocationId }).eq('id', prior.id));
-        await refreshMonthBinStatus(archiveLocationId, slot.year, slot.month, auth.user);
+        if (archiveLocationId && slot.year && slot.month) {
+          await refreshMonthBinStatus(archiveLocationId, slot.year, slot.month, auth.user);
+        }
         if (existingRecord?.location_id && (existingRecord.location_id !== archiveLocationId || existingRecord.archive_year !== slot.year || existingRecord.archive_month !== slot.month)) {
           await refreshMonthBinStatus(existingRecord.location_id, existingRecord.archive_year, existingRecord.archive_month, auth.user);
         }

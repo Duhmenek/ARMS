@@ -24,7 +24,7 @@ export const StorageLocationSelect: React.FC<Props> = ({
   className = '',
   includeAll = false,
   allowEmpty = false,
-  emptyLabel = 'Assign BIN later (optional)',
+  emptyLabel = 'Assign BIN Later (Optional)',
   availableOnly = false,
   trackType,
 }) => {

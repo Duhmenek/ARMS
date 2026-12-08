@@ -230,7 +230,8 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
   };
 
   const handleInputChange = (field: string, value: string) => {
-    setDraft(prev => setNestedValue(prev, field, value.toUpperCase()));
+    // locationId is a storage_locations id (case-sensitive UUID): never uppercase it.
+    setDraft(prev => setNestedValue(prev, field, field === 'locationId' ? value : value.toUpperCase()));
   };
 
   const handleCheckboxChange = (field: string, checked: boolean) => {
@@ -825,7 +826,10 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
         {/* ── REFERENCES | CONDITIONS + DELIVERY TRUCK ───────────────────── */}
         <section className='flex items-stretch border-b border-slate-800'>
           <div className='w-[56%] border-r border-slate-800'>
-            <table className='w-full table-fixed border-collapse text-[7.5px]'>
+            {/* h-full spreads the leftover column height evenly across the four
+                reference rows so the Bin/Slot cell does not stretch on its own
+                with a blank gap underneath. */}
+            <table className='h-full w-full table-fixed border-collapse text-[7.5px]'>
               <tbody>
                 <tr className='border-b border-slate-800'>
                   <th className='w-[64px] border-r border-slate-800 px-1 py-[2px] text-left font-bold uppercase'>Date</th>
@@ -856,9 +860,10 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
                   <td className='px-1 py-[1px]' colSpan={3}>
                     {editing ? (
                       <StorageLocationSelect
+                        allowEmpty
                         value={draft.locationId || currentEntry.locationId || ''}
                         onChange={(id: string) => handleInputChange('locationId', id)}
-                        className='w-full bg-transparent text-[8px] font-bold focus:outline-none'
+                        className='h-full w-full bg-transparent text-[8px] font-bold focus:outline-none'
                       />
                     ) : (
                       <span className='block truncate font-bold text-slate-900'>{currentEntry.locationId || '\u00A0'}</span>
