@@ -1,13 +1,11 @@
 ﻿import React, { useEffect, useRef, useState } from 'react';
-import { LogEntry, LogEntryBatchRow, LogEntryBreakdown, LogEntryBreakdownBox, LogEntryCompletionInput } from '../../types';
+import { LogEntry, LogEntryBatchRow, LogEntryBreakdown, LogEntryBreakdownBox, LogEntryCompletionInput, LogEntryLineItem, OutboundChecklists } from '../../types';
 import { Printer, X, Pencil, Save, Ban } from 'lucide-react';
-import { MasterOptionInput } from '../common/MasterOptionInput';
 import { StorageLocationSelect } from '../common/StorageLocationSelect';
 import { useApp } from '../../context/AppContext';
 
 const CARGO_TYPES = ['PALLETIZED', 'LOOSE', 'CONTAINERIZED', 'DRUMMED', 'BAGGED', 'CRATED', 'BULK'];
 const ACTIVITY_TYPES = ['STRIPPING/UNLOADING', 'PUTAWAY', 'ISSUANCE', 'DISPATCH'] as const;
-const VAN_TYPES = ['WV', 'CV'] as const;
 const OUTBOUND_MOVEMENT_TYPES = ['OUTBOUND', 'TRANSFER', 'RETURN', 'DISPOSAL'] as const;
 
 // ---------------------------------------------------------------------------
@@ -135,21 +133,6 @@ const CharBoxes: React.FC<CharBoxesProps> = ({ value, length, editable, onChange
 };
 
 // ADSIA Activity Report - 14 column headers for item breakdown
-const ITEM_COLUMNS = [
-  { key: 'qty', label: 'QTY.', width: '5%' },
-  { key: 'uom', label: 'UOM', width: '5%' },
-  { key: 'itemCode', label: 'ITEM CODE', width: '8%' },
-  { key: 'description', label: 'DESCRIPTION', width: '20%' },
-  { key: 'batch', label: 'BATCH #', width: '8%' },
-  { key: 'pd', label: 'PD', width: '5%' },
-  { key: 'ed', label: 'ED', width: '5%' },
-  { key: 'palletNo', label: 'PALLET NO.', width: '8%' },
-  { key: 'totalCases', label: 'TOTAL CASES', width: '8%' },
-  { key: 'totalWeight', label: 'TOTAL WEIGHT (KG)', width: '8%' },
-  { key: 'volume', label: 'VOLUME (CBM)', width: '7%' },
-  { key: 'remarks', label: 'REMARKS', width: '13%' },
-];
-
 const ATR_CONDITION_ROWS = [
   { label: 'MATERIAL CONDITION', field: 'materialCondition' as const },
   { label: 'TRUCK/CV CONDITION', field: 'truckCvCondition' as const },
@@ -157,6 +140,30 @@ const ATR_CONDITION_ROWS = [
   { label: 'TRUCK/CV ODOR', field: 'truckCvOdor' as const },
   { label: 'TRUCK/CV SEAL', field: 'truckCvSeal' as const },
 ];
+
+// ---------------------------------------------------------------------------
+// Outbound Activity Report (ALI-LFS-OPS-25-008 REV 00) constants
+// ---------------------------------------------------------------------------
+const AR_FORM_NO = 'ALI-LFS-OPS-25-008';
+const AR_REV = 'REV 00';
+const OUTBOUND_LINE_ROWS = 44;
+
+const blankLineItem = (): LogEntryLineItem => ({
+  materialNumber: '', description: '', batch: '', qty: '', uom: '', palletBag: '',
+  sled: '', sscc: '', loc: '', pckr: '', chkr: '', stockCondition: '', remarks: '',
+});
+
+const VAN_BEFORE_ITEMS = ['Tire choke/s', 'Drip Pan', 'A-frame', 'Keys surrendered to LP/Checker', 'CV/WVIC & VDIC conducted', 'OK for loading'];
+const PALLET_TRUCK_ITEMS = ['Parts are clean and in good condition', 'Free from oil leak'];
+const MATERIAL_CHECK_ITEMS = [
+  'Material code indicated and readable', 'Free from defects', 'KDC/Bag free from dust', 'KDC/Bag free from bird droppings',
+  'No infestation', 'Packaging condition', 'Seal/Tape condition', 'Stretch film condition (top to bottom for palletize loading)',
+  'Correct tagging of SSCC',
+];
+const VAN_AFTER_ITEMS = ['Van/truck properly sealed'];
+
+/** Attestation printed inside the trucker's representative box (italic, Tagalog). */
+const AR_ATTESTATION = "Sa pamamagitan ng paglagda ay pinatutunayan ko na maayos ang kondisyon ng produkto at truck ng ito ay lumabas sa planta anumang depekto na makikita sa destinasyon ay sa amin ng pananagutan";
 
 /** YYYY-MM-DD -> DD-MM-YYYY for the printed form (pass through other shapes). */
 const formatDateDisplay = (value: string) => {
@@ -290,6 +297,14 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
     countedCheckedBy: entry.countedCheckedBy || '',
     loadedBy: entry.loadedBy || '',
     validatedBy: entry.validatedBy || '',
+    // Activity Report 44-line items + checklists (batch_details.meta.outbound)
+    lineItems: Array.from({ length: OUTBOUND_LINE_ROWS }, (_, index) => ({ ...blankLineItem(), ...(entry.lineItems?.[index] || {}) })),
+    outboundChecklists: {
+      vanBefore: { ...(entry.outboundChecklists?.vanBefore || {}) },
+      palletTruck: { ...(entry.outboundChecklists?.palletTruck || {}) },
+      material: { ...(entry.outboundChecklists?.material || {}) },
+      vanAfter: { ...(entry.outboundChecklists?.vanAfter || {}) },
+    },
   });
 
   const handleSave = async () => {
@@ -347,393 +362,384 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
     return currentEntry?.[field as keyof LogEntry] ?? '';
   };
 
-  const renderOutboundForm = () => (
-    <>
-      {/* TOP BANNER */}
-      <header className='flex items-center justify-between gap-4 border-b-2 border-slate-900 bg-[#0A5C1D] px-4 py-3 text-white print:bg-[#0A5C1D]'>
-        <div>
-          <p className='text-[7px] font-bold uppercase tracking-[0.2em] text-white/80'>ADSIA LOGISTICS, INC. · ACTIVITY REPORT</p>
-          <h1 className='mt-0.5 font-heading text-xl font-extrabold uppercase tracking-wide'>ACTIVITY REPORT</h1>
-          <p className='text-[8px] font-bold uppercase tracking-[0.1em] text-white/70 mt-0.5'>ALI-LFS-OPS-25-008 REV 00</p>
+  // Shared form helpers (used by both the Authority to Receive and the
+  // Activity Report sheets). Edit mode resolves through the seeded draft;
+  // view mode reads the entry directly.
+  const dateValue = () => {
+    const raw = editing ? String(draft.date || '') : String(currentEntry.date || '');
+    return editing ? raw : formatDateDisplay(raw);
+  };
+  const checkCell = (checked: boolean, onToggle: () => void) => (
+    <button
+      type='button'
+      onClick={editing ? onToggle : undefined}
+      disabled={!editing}
+      aria-pressed={checked}
+      className='mx-auto flex h-[11px] w-[11px] items-center justify-center border border-slate-800 text-[8px] font-black leading-none text-slate-900'
+    >
+      {checked ? '\u2713' : ''}
+    </button>
+  );
+  const inlineInput = (field: string, extra?: string) => editing ? (
+    <input
+      value={String(getFieldValue(field) || '')}
+      onChange={e => handleInputChange(field, e.target.value)}
+      className={`w-full min-w-0 bg-transparent font-bold text-slate-900 focus:outline-none ${extra || 'text-[8px]'}`}
+    />
+  ) : (
+    <span className='block truncate font-bold text-slate-900'>{String(getFieldValue(field) || '') || '\u00A0'}</span>
+  );
+
+  // Outbound: Activity Report — ALI-LFS-OPS-25-008 REV 00
+  const renderOutboundForm = () => {
+    const lineItems: LogEntryLineItem[] = editing && draft.lineItems
+      ? draft.lineItems
+      : Array.from({ length: OUTBOUND_LINE_ROWS }, (_, index) => ({ ...blankLineItem(), ...(currentEntry.lineItems?.[index] || {}) }));
+    const qtyTotal = lineItems.reduce((acc, item) => {
+      const parsed = parseFloat(String(item.qty || '').replace(/[^0-9.-]/g, ''));
+      return Number.isFinite(parsed) ? acc + parsed : acc;
+    }, 0);
+    const qtyTotalDisplay = Number.isInteger(qtyTotal) ? String(qtyTotal) : String(Number(qtyTotal.toFixed(3)));
+    const checklistValue = (group: keyof OutboundChecklists, index: number) => {
+      if (editing) {
+        const record = draft.outboundChecklists?.[group] as Record<string, string> | undefined;
+        return String(record?.[String(index)] || '');
+      }
+      const record = currentEntry.outboundChecklists?.[group] as Record<string, string> | undefined;
+      return String(record?.[String(index)] || '');
+    };
+    const toggleChecklist = (group: keyof OutboundChecklists, index: number, value: string) => {
+      handleInputChange(`outboundChecklists.${group}.${index}`, checklistValue(group, index) === value ? '' : value);
+    };
+    const activityValue = String((editing ? draft.activityType : currentEntry.activityType) || '');
+    const optionBox = (selected: boolean, label: string, width: string, onPick: () => void) => (
+      <button
+        type='button'
+        onClick={editing ? onPick : undefined}
+        disabled={!editing}
+        aria-pressed={selected}
+        className={`flex h-[10px] items-center justify-center border border-slate-800 px-px text-[5.5px] font-black leading-none ${width} ${selected ? 'bg-slate-900 text-white' : 'bg-white text-slate-500'}`}
+      >
+        {label}
+      </button>
+    );
+    const ynCell = (group: keyof OutboundChecklists, index: number) => {
+      const value = checklistValue(group, index);
+      return (
+        <td className='border-l border-slate-300 px-1 text-center align-middle'>
+          <span className='inline-flex items-center justify-center gap-[3px]'>
+            {optionBox(value === 'Y', 'Y', 'w-[10px]', () => toggleChecklist(group, index, 'Y'))}
+            {optionBox(value === 'N', 'N', 'w-[10px]', () => toggleChecklist(group, index, 'N'))}
+          </span>
+        </td>
+      );
+    };
+    const okCell = (index: number) => {
+      const value = checklistValue('material', index);
+      return (
+        <td className='border-l border-slate-300 px-1 text-center align-middle'>
+          <span className='inline-flex items-center justify-center gap-[3px]'>
+            {optionBox(value === 'OK', 'OK', 'w-[13px]', () => toggleChecklist('material', index, 'OK'))}
+            {optionBox(value === 'NOT OK', 'NOT OK', 'w-[22px]', () => toggleChecklist('material', index, 'NOT OK'))}
+          </span>
+        </td>
+      );
+    };
+    const checklistHeader = (label: string) => (
+      <p className='border-b border-slate-800 bg-slate-100 px-1 py-[2px] text-center text-[6px] font-black uppercase tracking-[0.04em] text-slate-900'>{label}</p>
+    );
+    const lineCell = (row: number, key: keyof LogEntryLineItem, center?: boolean) => editing ? (
+      <input
+        value={String(lineItems[row]?.[key] || '')}
+        onChange={e => handleInputChange(`lineItems.${row}.${key}`, e.target.value)}
+        className={`w-full min-w-0 bg-transparent text-[6.5px] leading-[10px] text-slate-900 focus:outline-none ${center ? 'text-center' : ''}`}
+      />
+    ) : (
+      <span className={`block truncate text-[6.5px] leading-[10px] text-slate-900 ${center ? 'text-center' : ''}`}>{String(lineItems[row]?.[key] || '') || '\u00A0'}</span>
+    );
+    const refRow = (label: string, field: string, last?: boolean) => (
+      <div className={`flex items-center gap-1 px-1.5 py-[2px] ${last ? '' : 'border-b border-slate-300'}`}>
+        <span className='shrink-0 text-[6px] font-black uppercase text-slate-800'>{label}:</span>
+        {inlineInput(field, 'text-[8px]')}
+      </div>
+    );
+    const signatoryBox = (label: string, field: string) => (
+      <div className='flex flex-col px-2 pt-1'>
+        <p className='text-center text-[6.5px] font-black uppercase text-slate-900'>{label}</p>
+        <div className='mt-[14px] border-t border-slate-800 pt-px'>
+          {editing ? (
+            <input value={String(getFieldValue(field) || '')} onChange={e => handleInputChange(field, e.target.value)} className='w-full bg-transparent text-center text-[7.5px] font-bold text-slate-900 focus:outline-none' />
+          ) : (
+            <span className='block text-center text-[7.5px] font-bold text-slate-900'>{String(getFieldValue(field) || '') || '\u00A0'}</span>
+          )}
+          <p className='text-center text-[4.5px] font-semibold uppercase tracking-[0.08em] text-slate-500'>Signature over Printed Name</p>
         </div>
-        <div className='shrink-0 text-right'>
-          <p className='text-[7px] font-bold uppercase tracking-[0.15em] text-white/80'>Document No.</p>
-          <p className='mt-0.5 font-mono text-lg font-black tracking-wider'>{currentEntry.uniqueCode}</p>
+      </div>
+    );
+
+    return (
+    <>
+      {/* ── HEADER — left: logo + company (black); right: green title block ── */}
+      <header className='flex items-stretch border-b-2 border-slate-900'>
+        <div className='flex w-1/2 flex-col'>
+          <div className='flex items-center gap-2 px-2 pt-1.5 pb-1'>
+            <svg viewBox='0 0 48 48' className='h-7 w-7 shrink-0' aria-hidden='true'>
+              <polygon points='24,2 44,12 44,36 24,46 4,36 4,12' fill='none' stroke='#0f172a' strokeWidth='3.5' />
+              <polygon points='24,11 33,35 27.5,35 24,25.5 20.5,35 15,35' fill='#0f172a' />
+              <rect x='18' y='27.5' width='12' height='3' fill='#0f172a' />
+            </svg>
+            <div className='leading-none'>
+              <div className='text-[13px] font-black tracking-wide text-slate-900'>ADSIA</div>
+              <div className='mt-0.5 text-[7.5px] font-bold tracking-[0.08em] text-slate-900'>LOGISTICS, INC.</div>
+            </div>
+          </div>
+          {/* Sub-header bar — under LEFT half only */}
+          <div className='mx-2 mb-1.5 grid grid-cols-[56px_1fr_46px] border border-slate-800 text-center text-[6px] font-black uppercase text-slate-900'>
+            <div className='border-r border-slate-800 bg-slate-100 px-1 py-[2px]'>ALI FORM</div>
+            <div className='border-r border-slate-800 px-1 py-[2px]'>{AR_FORM_NO}</div>
+            <div className='bg-slate-100 px-1 py-[2px]'>{AR_REV}</div>
+          </div>
+        </div>
+        <div className='relative flex w-1/2 items-center justify-center border-l border-slate-800 bg-[#d9ead3] px-3 py-2 print:bg-[#d9ead3]'>
+          <div className='absolute right-1.5 top-1 text-right leading-none'>
+            <div className='text-[5px] font-bold uppercase text-slate-700'>Document No.</div>
+            <div className='mt-px font-mono text-[8px] font-black text-slate-900'>{currentEntry.uniqueCode}</div>
+          </div>
+          <h1 className='text-center text-[16px] font-black uppercase tracking-[0.06em] text-slate-900'>Activity Report</h1>
         </div>
       </header>
 
-      {/* 4-COLUMN DISPATCH HEADER */}
-      <section className='grid grid-cols-4 gap-2 border-b border-slate-900 px-3 py-2 text-[9px]'>
-        {/* Col 1 */}
-        <div className='space-y-1 border-r border-slate-800 pr-2'>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>DESTINATION:</span>
-            {editing ? (
-              <input value={draft.destination || ''} onChange={e => handleInputChange('destination', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.destination || '\u2014'}</span>
-            )}
-          </div>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>SHIPPING LINE:</span>
-            {editing ? (
-              <input value={draft.shippingLine || ''} onChange={e => handleInputChange('shippingLine', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.shippingLine || '\u2014'}</span>
-            )}
-          </div>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>DATE:</span>
-            {editing ? (
-              <input type='date' value={draft.date || ''} onChange={e => handleInputChange('date', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.date || '\u2014'}</span>
-            )}
+      {/* ── 4-COLUMN REFERENCE GRID (col 4 spans 3 rows) ── */}
+      <section className='grid grid-cols-[1.15fr_1fr_1fr_1.05fr] border-b border-slate-900 text-slate-900'>
+        <div className='border-r border-slate-800 py-[2px]'>
+          {refRow('Destination', 'destination')}
+          {refRow('Trucker', 'trucker')}
+          <div className='flex items-center gap-1 px-1.5 py-[2px]'>
+            <span className='shrink-0 text-[6px] font-black uppercase text-slate-800'>Type:</span>
+            {inlineInput('vanType', 'text-[7.5px]')}
+            <span className="shrink-0 text-[5px] font-semibold text-slate-500">WV (45', 40', 10W) CV (45', 40', 20')</span>
           </div>
         </div>
-        {/* Col 2 */}
-        <div className='space-y-1 border-r border-slate-800 pr-2'>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>TRUCKER:</span>
-            {editing ? (
-              <input value={draft.trucker || ''} onChange={e => handleInputChange('trucker', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.trucker || '\u2014'}</span>
-            )}
-          </div>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>VAN/PLATE #:</span>
-            {editing ? (
-              <input value={draft.vanPlateNumber || ''} onChange={e => handleInputChange('vanPlateNumber', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.vanPlateNumber || '\u2014'}</span>
-            )}
-          </div>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>CY LOCATION:</span>
-            {editing ? (
-              <input value={draft.cyLocation || ''} onChange={e => handleInputChange('cyLocation', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.cyLocation || '\u2014'}</span>
-            )}
-          </div>
+        <div className='border-r border-slate-800 py-[2px]'>
+          {refRow('Shipping Line', 'shippingLine')}
+          {refRow('Van-Plate Number', 'vanPlateNumber')}
+          {refRow('Seal Number', 'sealNumber', true)}
         </div>
-        {/* Col 3 */}
-        <div className='space-y-1 border-r border-slate-800 pr-2'>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>TYPE:</span>
-            {editing ? (
-              <select value={draft.vanType || ''} onChange={e => handleInputChange('vanType', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none'>
-                <option value=''>SELECT</option>
-                {VAN_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-              </select>
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.vanType || '\u2014'}</span>
-            )}
+        <div className='border-r border-slate-800 py-[2px]'>
+          <div className='flex items-center gap-1 px-1.5 py-[2px] border-b border-slate-300'>
+            <span className='shrink-0 text-[6px] font-black uppercase text-slate-800'>Date:</span>
+            <span className='min-w-0 flex-1 truncate text-[8px] font-bold text-slate-900'>{dateValue() || '\u00A0'}</span>
           </div>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>SEAL #:</span>
-            {editing ? (
-              <input value={draft.sealNumber || ''} onChange={e => handleInputChange('sealNumber', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.sealNumber || '\u2014'}</span>
-            )}
-          </div>
-          <div className='flex items-baseline gap-1'>
-            <span className='font-bold uppercase text-[7px] text-slate-600'>FO #:</span>
-            {editing ? (
-              <input value={draft.foNumber || ''} onChange={e => handleInputChange('foNumber', e.target.value)} className='flex-1 border-b border-slate-800 px-0.5 text-[9px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.foNumber || '\u2014'}</span>
-            )}
-          </div>
+          {refRow('CY Location', 'cyLocation')}
+          {refRow('FO Number', 'foNumber', true)}
         </div>
-        {/* Col 4 */}
-        <div className='space-y-1'>
-          <div>
-            <span className='font-bold uppercase text-[7px] text-slate-600 block'>ACTIVITY:</span>
-            {editing ? (
-              <div className='flex flex-wrap gap-1 mt-0.5'>
-                {ACTIVITY_TYPES.map(type => (
-                  <label key={type} className='inline-flex items-center gap-1 cursor-pointer'>
-                    <input
-                      type='radio'
-                      name='activityType'
-                      value={type}
-                      checked={draft.activityType === type}
-                      onChange={e => handleInputChange('activityType', e.target.value)}
-                      className='w-3 h-3 text-[#0A5C1D] border-slate-800 focus:ring-[#0A5C1D]'
-                    />
-                    <span className='text-[7px] font-bold text-slate-900'>{type}</span>
-                  </label>
-                ))}
-              </div>
-            ) : (
-              <span className='text-[9px] font-bold text-slate-900'>{currentEntry.activityType || '\u2014'}</span>
-            )}
-          </div>
+        <div className='flex flex-col justify-center gap-[2px] px-2 py-[3px]'>
+          {ACTIVITY_TYPES.map(type => (
+            <button
+              key={type}
+              type='button'
+              onClick={editing ? () => handleInputChange('activityType', activityValue === type ? '' : type) : undefined}
+              disabled={!editing}
+              className='flex items-center gap-1.5 text-left'
+            >
+              <span className={`flex h-[8px] w-[8px] shrink-0 items-center justify-center rounded-full border border-slate-800 ${activityValue === type ? 'bg-slate-900' : 'bg-white'}`}>
+                {activityValue === type ? <span className='h-[3px] w-[3px] rounded-full bg-white' /> : null}
+              </span>
+              <span className='text-[6px] font-bold uppercase text-slate-900'>{type}</span>
+            </button>
+          ))}
         </div>
       </section>
 
-      {/* 14-COLUMN ITEM BREAKDOWN TABLE */}
-      <section className='border-b border-slate-900 px-3 py-1.5 overflow-x-auto'>
-        <table className='w-full border-collapse text-[7px] min-w-[1100px]'>
-          <thead>
-            <tr className='bg-slate-100 text-[6px] font-extrabold uppercase tracking-wider text-slate-700'>
-              {ITEM_COLUMNS.map(col => (
-                <th key={col.key} className='border border-slate-900 px-1 py-1 text-center' style={{ width: col.width }}>
-                  {col.label}
-                </th>
-              ))}
+      {/* ── LINE ITEMS — 14 columns × 44 rows + TOTAL ── */}
+      <table className='ar-line-items w-full border-collapse text-[6.5px] text-slate-900'>
+        <colgroup>
+          <col className='w-[2.5%]' />
+          <col className='w-[8%]' />
+          <col className='w-[16%]' />
+          <col className='w-[6%]' />
+          <col className='w-[4.5%]' />
+          <col className='w-[4%]' />
+          <col className='w-[7%]' />
+          <col className='w-[5%]' />
+          <col className='w-[8%]' />
+          <col className='w-[5%]' />
+          <col className='w-[5%]' />
+          <col className='w-[5%]' />
+          <col className='w-[10%]' />
+          <col className='w-[14%]' />
+        </colgroup>
+        <thead>
+          <tr className='bg-slate-100 print:bg-slate-100'>
+            {['#', 'MATERIAL #', 'MATERIAL DESCRIPTION', 'BATCH', 'QTY', 'UoM', 'PALLET/BAG #', 'SLED', 'SSCC #', 'LOC', 'PCKR', 'CHKR', 'STOCK CONDITION', 'REMARKS'].map(label => (
+              <th key={label} className='border border-slate-800 px-[2px] py-[1px] text-center text-[5.5px] font-black uppercase leading-[1.1] text-slate-900'>{label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {lineItems.map((_, row) => (
+            <tr key={row} className='border-b border-slate-300'>
+              <td className='border-r border-slate-300 px-[2px] text-center text-[6px] font-bold text-slate-700'>{row + 1}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'materialNumber', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'description')}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'batch', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'qty', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'uom', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'palletBag', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'sled', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'sscc', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'loc', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'pckr', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'chkr', true)}</td>
+              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'stockCondition')}</td>
+              <td className='px-[2px]'>{lineCell(row, 'remarks')}</td>
             </tr>
-          </thead>
-          <tbody className='text-[8px] font-bold text-slate-900'>
-            {[...Array(12).keys()].map((idx) => (
-              <tr key={'item-' + idx}>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : '\u2014'}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-                <td className='border border-slate-800 px-1 py-1 text-center'>{editing ? <input type='text' value={''} onChange={e=>{}} className='w-full text-center text-[8px] font-bold border-none focus:outline-none bg-transparent' /> : ''}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+          ))}
+          <tr className='bg-slate-100 font-black print:bg-slate-100'>
+            <td colSpan={4} className='border border-slate-800 px-[2px] text-center text-[6.5px] uppercase text-slate-900'>Total</td>
+            <td className='border border-slate-800 px-[2px] text-center text-[6.5px] text-slate-900'>{qtyTotalDisplay}</td>
+            <td colSpan={9} className='border border-slate-800 px-[2px]'>&nbsp;</td>
+          </tr>
+        </tbody>
+      </table>
 
-      {/* BOTTOM CHECKLISTS */}
-      <section className='grid grid-cols-3 gap-2 border-b border-slate-900 px-3 py-2 text-[8px]'>
-        {/* VAN/TRUCK CHECKLIST */}
-        <div className='border-r border-slate-800 pr-2 space-y-1'>
-          <div className='font-bold uppercase text-[7px] text-slate-600 border-b border-slate-800 pb-1'>VAN / TRUCK CONDITION</div>
-          <div className='grid grid-cols-2 gap-1 text-[7px]'>
-            <span className='font-bold text-slate-700'>BEFORE LOADING</span>
-            <span className='font-bold text-slate-700'>AFTER LOADING</span>
-            {['BODY', 'FLOOR', 'ROOF', 'DOORS', 'LIGHTS', 'TIRES', 'BRAKES', 'MIRRORS'].map(item => (
-              <React.Fragment key={item}>
-                <label className='flex items-center gap-1 cursor-pointer'>
-                  <input type='checkbox' className='w-3 h-3 text-[#0A5C1D] border-slate-800' />
-                  <span className='text-slate-900'>{item}</span>
-                </label>
-                {editing ? (
-                  <label className='flex items-center gap-1 cursor-pointer'>
-                    <input type='checkbox' className='w-3 h-3 text-[#0A5C1D] border-slate-800' />
-                    <span className='text-slate-900'>{item}</span>
-                  </label>
-                ) : (
-                  <span className='text-slate-400'>{item}</span>
-                )}
-              </React.Fragment>
-            ))}
-          </div>
+      {/* ── BOTTOM CHECKLISTS — 3 columns ── */}
+      <section className='grid grid-cols-3 border-b border-slate-900 text-slate-900'>
+        {/* LEFT — van/truck before loading + pallet truck */}
+        <div className='border-r border-slate-800'>
+          {checklistHeader('Van/Truck Checklist Before Loading')}
+          <table className='w-full border-collapse text-[6px]'>
+            <tbody>
+              {VAN_BEFORE_ITEMS.map((label, index) => (
+                <tr key={label} className='border-b border-slate-200 last:border-b-0'>
+                  <td className='px-1 py-[1.5px]'>{label}</td>
+                  {ynCell('vanBefore', index)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {checklistHeader('Pallet Truck Pre Operational Checklist')}
+          <table className='w-full border-collapse text-[6px]'>
+            <tbody>
+              {PALLET_TRUCK_ITEMS.map((label, index) => (
+                <tr key={label} className='border-b border-slate-200 last:border-b-0'>
+                  <td className='px-1 py-[1.5px]'>{label}</td>
+                  {ynCell('palletTruck', index)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-        {/* MATERIAL CONDITION */}
-        <div className='border-r border-slate-800 pr-2 space-y-1'>
-          <div className='font-bold uppercase text-[7px] text-slate-600 border-b border-slate-800 pb-1'>MATERIAL CONDITION</div>
-          <div className='space-y-1 text-[7px]'>
-            {['PACKAGING INTACT', 'NO VISIBLE DAMAGE', 'LABELS LEGIBLE', 'SEALS INTACT', 'QUANTITY MATCHES', 'WEIGHT VERIFIED'].map(item => (
-              <label key={item} className='flex items-center gap-1 cursor-pointer'>
-                <input type='checkbox' className='w-3 h-3 text-[#0A5C1D] border-slate-800' />
-                <span className='text-slate-900'>{item}</span>
-              </label>
-            ))}
-          </div>
+        {/* MIDDLE — material checklist */}
+        <div className='border-r border-slate-800'>
+          {checklistHeader('Material Checklist (Loading / Put Away)')}
+          <table className='w-full border-collapse text-[6px]'>
+            <tbody>
+              {MATERIAL_CHECK_ITEMS.map((label, index) => (
+                <tr key={label} className='border-b border-slate-200 last:border-b-0'>
+                  <td className='px-1 py-[1.5px]'>{label}</td>
+                  {okCell(index)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-        {/* PALLET TRUCK */}
-        <div className='space-y-1'>
-          <div className='font-bold uppercase text-[7px] text-slate-600 border-b border-slate-800 pb-1'>PALLET TRUCK CONDITION</div>
-          <div className='space-y-1 text-[7px]'>
-            {['FORKS OK', 'HYDRAULICS OK', 'WHEELS OK', 'LOAD CAPACITY OK', 'SAFETY LATCH OK'].map(item => (
-              <label key={item} className='flex items-center gap-1 cursor-pointer'>
-                <input type='checkbox' className='w-3 h-3 text-[#0A5C1D] border-slate-800' />
-                <span className='text-slate-900'>{item}</span>
-              </label>
-            ))}
+        {/* RIGHT — after loading + loading time + trucker attestation */}
+        <div className='flex flex-col'>
+          {checklistHeader('Van/Truck Checklist After Loading')}
+          <table className='w-full border-collapse text-[6px]'>
+            <tbody>
+              {VAN_AFTER_ITEMS.map((label, index) => (
+                <tr key={label} className='border-b border-slate-200'>
+                  <td className='px-1 py-[1.5px]'>{label}</td>
+                  {ynCell('vanAfter', index)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className='flex items-center gap-2 border-b border-slate-300 px-1.5 py-[2px]'>
+            <span className='text-[6px] font-black uppercase text-slate-900'>Loading Time:</span>
+            <span className='flex items-center gap-1'>
+              <span className='text-[6px] font-bold text-slate-800'>S</span>
+              {editing ? (
+                <input type='time' value={String(getFieldValue('loadingTimeS') || '')} onChange={e => handleInputChange('loadingTimeS', e.target.value)} className='w-[58px] border border-slate-400 bg-transparent px-[2px] text-[6.5px] font-bold text-slate-900 focus:outline-none' />
+              ) : (
+                <span className='inline-block w-[58px] border-b border-slate-500 text-center text-[6.5px] font-bold text-slate-900'>{String(getFieldValue('loadingTimeS') || '') || '\u00A0'}</span>
+              )}
+            </span>
+            <span className='flex items-center gap-1'>
+              <span className='text-[6px] font-bold text-slate-800'>F</span>
+              {editing ? (
+                <input type='time' value={String(getFieldValue('loadingTimeF') || '')} onChange={e => handleInputChange('loadingTimeF', e.target.value)} className='w-[58px] border border-slate-400 bg-transparent px-[2px] text-[6.5px] font-bold text-slate-900 focus:outline-none' />
+              ) : (
+                <span className='inline-block w-[58px] border-b border-slate-500 text-center text-[6.5px] font-bold text-slate-900'>{String(getFieldValue('loadingTimeF') || '') || '\u00A0'}</span>
+              )}
+            </span>
           </div>
-        </div>
-      </section>
-
-      {/* TAGALOG ATTESTATION */}
-      <section className='border-b border-slate-900 px-3 py-2 text-[7px] leading-relaxed'>
-        <p className='font-bold uppercase text-slate-600 mb-1'>ATTESTATION / PATUNAY</p>
-        <p className='text-slate-900'>
-          'AKO AY NAGPAPATUNAY NA ANG LAHAT NG NAKALAGAY SA ITAAS NA IMPORMASYON AY TUMPAK AT KUMPLETO AYON SA AKING ALAM. ANG PAGLABAG SA KATOTOHANAN AY MAARING MAGDULOT NG PARUSANG PAMBATAS.'
-        </p>
-        <p className='text-slate-900 mt-1'>
-          'I ATTEST THAT ALL INFORMATION STATED ABOVE IS TRUE AND COMPLETE TO THE BEST OF MY KNOWLEDGE. ANY FALSIFICATION MAY RESULT IN LEGAL PENALTIES.'
-        </p>
-      </section>
-
-      {/* CORRECTIVE ACTION / REMARKS */}
-      <section className='border-b border-slate-900 px-3 py-2 text-[8px]'>
-        <div className='grid grid-cols-2 gap-2'>
-          <div className='border-r border-slate-800 pr-2'>
-            <div className='font-bold uppercase text-[7px] text-slate-600 mb-1'>CORRECTIVE ACTION / KORAPTIBONG AKSYON</div>
-            {editing ? (
-              <textarea value={draft.correctiveAction || ''} onChange={e => handleInputChange('correctiveAction', e.target.value)} rows={3} className='w-full border border-slate-800 px-1 py-1 text-[8px] font-bold text-slate-900 focus:outline-none resize-none' />
-            ) : (
-              <div className='min-h-[60px] border border-slate-800 px-1 py-1 text-[8px] font-bold text-slate-900'>{currentEntry.correctiveAction || '\u2014'}</div>
-            )}
-          </div>
-          <div>
-            <div className='font-bold uppercase text-[7px] text-slate-600 mb-1'>REMARKS / TALA</div>
-            {editing ? (
-              <textarea value={draft.remarks || ''} onChange={e => handleInputChange('remarks', e.target.value)} rows={3} className='w-full border border-slate-800 px-1 py-1 text-[8px] font-bold text-slate-900 focus:outline-none resize-none' />
-            ) : (
-              <div className='min-h-[60px] border border-slate-800 px-1 py-1 text-[8px] font-bold text-slate-900'>{currentEntry.remarks || '\u2014'}</div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* 4-COLUMN SIGN-OFF */}
-      <section className='grid grid-cols-4 gap-2 px-3 py-2 text-[7px] text-center'>
-        {[
-          { label: 'PREPARED BY', sub: 'Checker / ADSIA Representative', field: 'preparedBy' as const },
-          { label: 'CHECKED BY', sub: 'ADSIA Logistics Warehouse Supervisor', field: 'checkedBy' as const },
-          { label: 'APPROVED BY', sub: 'ADSIA Logistics Operations Manager', field: 'approvedBy' as const },
-          { label: 'RECEIVED BY', sub: 'Customer / Driver / Signature Over Printed Name', field: 'receivedBy' as const },
-        ].map(sign => (
-          <div key={sign.field} className='border border-slate-800 p-2 h-[70px] flex flex-col justify-between'>
-            <div>
-              <div className='font-bold uppercase text-[6px] text-slate-600'>{sign.label}</div>
-              <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>{sign.sub}</div>
+          <p className='px-1.5 py-[2px] text-[5px] italic leading-[1.25] text-slate-800'>{AR_ATTESTATION}</p>
+          <div className='mt-auto px-1.5 pb-1'>
+            <div className='border-t border-slate-800 pt-px'>
+              {editing ? (
+                <input value={String(getFieldValue('truckerRep') || '')} onChange={e => handleInputChange('truckerRep', e.target.value)} className='w-full bg-transparent text-center text-[7.5px] font-bold text-slate-900 focus:outline-none' />
+              ) : (
+                <span className='block text-center text-[7.5px] font-bold text-slate-900'>{String(getFieldValue('truckerRep') || '') || '\u00A0'}</span>
+              )}
+              <p className='text-center text-[4.5px] font-semibold uppercase tracking-[0.08em] text-slate-500'>Truckers Representative: · Signature over Printed Name</p>
             </div>
-            {editing ? (
-              <input value={draft[sign.field] || ''} onChange={e => handleInputChange(sign.field, e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-            ) : (
-              <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{String((currentEntry[sign.field] as string | undefined) ?? '\u2014')}</div>
-            )}
+            <div className='mt-[2px] flex gap-2'>
+              <span className='flex flex-1 items-center gap-1'>
+                <span className='text-[6px] font-bold text-slate-900'>Date:</span>
+                {editing ? (
+                  <input value={String(getFieldValue('truckerRepDate') || '')} onChange={e => handleInputChange('truckerRepDate', e.target.value)} className='min-w-0 flex-1 border-b border-slate-500 bg-transparent text-[7px] font-bold text-slate-900 focus:outline-none' />
+                ) : (
+                  <span className='min-w-0 flex-1 border-b border-slate-500 text-center text-[7px] font-bold text-slate-900'>{String(getFieldValue('truckerRepDate') || '') || '\u00A0'}</span>
+                )}
+              </span>
+              <span className='flex flex-1 items-center gap-1'>
+                <span className='text-[6px] font-bold text-slate-900'>Time:</span>
+                {editing ? (
+                  <input value={String(getFieldValue('truckerRepTime') || '')} onChange={e => handleInputChange('truckerRepTime', e.target.value)} className='min-w-0 flex-1 border-b border-slate-500 bg-transparent text-[7px] font-bold text-slate-900 focus:outline-none' />
+                ) : (
+                  <span className='min-w-0 flex-1 border-b border-slate-500 text-center text-[7px] font-bold text-slate-900'>{String(getFieldValue('truckerRepTime') || '') || '\u00A0'}</span>
+                )}
+              </span>
+            </div>
           </div>
-        ))}
+        </div>
       </section>
 
-      {/* ADDITIONAL SIGNATORY FIELDS - LOADING TIMES, TRUCKER REP, PICKED/COUNTED/LOADED/VALIDATED */}
-      <section className='grid grid-cols-4 gap-2 border-t border-slate-900 px-3 py-2 text-[7px]'>
-        {/* LOADING TIME S */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>LOADING TIME S</div>
-            <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>(Start)</div>
-          </div>
+      {/* ── CORRECTIVE ACTION / REMARKS (full-width split) ── */}
+      <section className='grid grid-cols-2 border-b border-slate-900'>
+        <div className='border-r border-slate-800 p-1'>
+          <p className='text-[6px] font-black uppercase text-slate-900'>Corrective Action:</p>
           {editing ? (
-            <input type='time' value={draft.loadingTimeS || ''} onChange={e => handleInputChange('loadingTimeS', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
+            <textarea value={String(draft.correctiveAction || '')} onChange={e => handleInputChange('correctiveAction', e.target.value)} rows={2} className='w-full resize-none bg-transparent text-[7px] leading-[1.3] text-slate-900 focus:outline-none' />
           ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.loadingTimeS || '\u2014'}</div>
+            <p className='min-h-[18px] whitespace-pre-wrap text-[7px] leading-[1.3] text-slate-900'>{currentEntry.correctiveAction || '\u00A0'}</p>
           )}
         </div>
-        {/* LOADING TIME F */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>LOADING TIME F</div>
-            <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>(Finish)</div>
-          </div>
+        <div className='p-1'>
+          <p className='text-[6px] font-black uppercase text-slate-900'>Remarks:</p>
           {editing ? (
-            <input type='time' value={draft.loadingTimeF || ''} onChange={e => handleInputChange('loadingTimeF', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
+            <textarea value={String(draft.remarks || '')} onChange={e => handleInputChange('remarks', e.target.value)} rows={2} className='w-full resize-none bg-transparent text-[7px] leading-[1.3] text-slate-900 focus:outline-none' />
           ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.loadingTimeF || '\u2014'}</div>
-          )}
-        </div>
-        {/* TRUCKER REP */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>TRUCKER REP</div>
-            <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>(Name)</div>
-          </div>
-          {editing ? (
-            <input value={draft.truckerRep || ''} onChange={e => handleInputChange('truckerRep', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-          ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.truckerRep || '\u2014'}</div>
-          )}
-        </div>
-        {/* TRUCKER REP DATE */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>TRUCKER REP DATE</div>
-          </div>
-          {editing ? (
-            <input type='date' value={draft.truckerRepDate || ''} onChange={e => handleInputChange('truckerRepDate', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-          ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.truckerRepDate || '\u2014'}</div>
+            <p className='min-h-[18px] whitespace-pre-wrap text-[7px] leading-[1.3] text-slate-900'>{currentEntry.remarks || '\u00A0'}</p>
           )}
         </div>
       </section>
 
-      <section className='grid grid-cols-4 gap-2 border-t border-slate-900 px-3 py-2 text-[7px]'>
-        {/* TRUCKER REP TIME */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>TRUCKER REP TIME</div>
-          </div>
-          {editing ? (
-            <input type='time' value={draft.truckerRepTime || ''} onChange={e => handleInputChange('truckerRepTime', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-          ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.truckerRepTime || '\u2014'}</div>
-          )}
-        </div>
-        {/* PICKED BY */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>PICKED BY</div>
-            <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>(Warehouse Staff)</div>
-          </div>
-          {editing ? (
-            <input value={draft.pickedBy || ''} onChange={e => handleInputChange('pickedBy', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-          ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.pickedBy || '\u2014'}</div>
-          )}
-        </div>
-        {/* COUNTED/CHECKED BY */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>COUNTED/CHECKED BY</div>
-            <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>(Checker)</div>
-          </div>
-          {editing ? (
-            <input value={draft.countedCheckedBy || ''} onChange={e => handleInputChange('countedCheckedBy', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-          ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.countedCheckedBy || '\u2014'}</div>
-          )}
-        </div>
-        {/* LOADED BY */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>LOADED BY</div>
-            <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>(Loader)</div>
-          </div>
-          {editing ? (
-            <input value={draft.loadedBy || ''} onChange={e => handleInputChange('loadedBy', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-          ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.loadedBy || '\u2014'}</div>
-          )}
-        </div>
+      {/* ── SIGNATORIES ── */}
+      <section className='grid grid-cols-4 divide-x divide-slate-800 border-b border-slate-900'>
+        {signatoryBox('Picked by:', 'pickedBy')}
+        {signatoryBox('Counted-Checked by:', 'countedCheckedBy')}
+        {signatoryBox('Loaded by:', 'loadedBy')}
+        {signatoryBox('Validated by:', 'validatedBy')}
       </section>
 
-      <section className='grid grid-cols-4 gap-2 border-t border-slate-900 px-3 py-2 text-[7px]'>
-        {/* VALIDATED BY */}
-        <div className='border border-slate-800 p-2 h-[50px] flex flex-col justify-between'>
-          <div>
-            <div className='font-bold uppercase text-[6px] text-slate-600'>VALIDATED BY</div>
-            <div className='text-[5px] text-slate-500 uppercase tracking-tiny'>(Supervisor)</div>
-          </div>
-          {editing ? (
-            <input value={draft.validatedBy || ''} onChange={e => handleInputChange('validatedBy', e.target.value)} className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 bg-transparent focus:outline-none' />
-          ) : (
-            <div className='border-t border-slate-800 pt-1 text-[8px] font-bold text-slate-900 min-h-[20px]'>{currentEntry.validatedBy || '\u2014'}</div>
-          )}
-        </div>
-      </section>
-
-      <footer className='border-t border-slate-900 px-2 py-1 text-right text-[6px] font-bold mt-2'>1 of 1</footer>
+      <footer className='px-2 py-1 text-right text-[6px] font-bold text-slate-900'>1 of 1</footer>
     </>
-  );
+    );
+  };
 
   // Inbound: Authority to Receive — ALI-LFS-OPS-25-003 REV 00
   const renderInboundForm = () => {
@@ -763,30 +769,6 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
       if (editing) return String(getFieldValue(`batchDetails.${side}.${row}.${field}`) || '');
       return String(currentEntry.batchDetails?.[side]?.[row]?.[field] || '');
     };
-    const dateValue = () => {
-      const raw = editing ? String(draft.date || '') : String(currentEntry.date || '');
-      return editing ? raw : formatDateDisplay(raw);
-    };
-    const checkCell = (checked: boolean, onToggle: () => void) => (
-      <button
-        type='button'
-        onClick={editing ? onToggle : undefined}
-        disabled={!editing}
-        aria-pressed={checked}
-        className='mx-auto flex h-[11px] w-[11px] items-center justify-center border border-slate-800 text-[8px] font-black leading-none text-slate-900'
-      >
-        {checked ? '\u2713' : ''}
-      </button>
-    );
-    const inlineInput = (field: string, extra?: string) => editing ? (
-      <input
-        value={String(getFieldValue(field) || '')}
-        onChange={e => handleInputChange(field, e.target.value)}
-        className={`w-full min-w-0 bg-transparent font-bold text-slate-900 focus:outline-none ${extra || 'text-[8px]'}`}
-      />
-    ) : (
-      <span className='block truncate font-bold text-slate-900'>{String(getFieldValue(field) || '') || '\u00A0'}</span>
-    );
 
     return (
       <>

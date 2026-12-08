@@ -9,6 +9,7 @@ import {
   MAX_FILES_PER_WEEK,
   getMonthWeekRange, getMonthCapacity,
   sessionUser, readCookie, addActivity, httpError, parseJson,
+  normalizeOutboundLineItems, normalizeOutboundChecklists,
   userView, mapLogEntry, mapRequest, mapNotification, mapActivity,
   recordSelect, hydrateRecords, recordView,
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
@@ -583,7 +584,33 @@ export default async function handler(req, res) {
       for (const key of ['plant', 'testWeight', 'materialDoc', 'deliveryBy', 'postedBy']) {
         if (input[key] !== undefined) meta[key] = String(input[key] || '').trim().slice(0, 200);
       }
+      // Outbound Activity Report (ALI-LFS-OPS-25-008): line items + checklists
+      // ride inside batch_details.meta.outbound. Merged non-destructively so
+      // archiving one form never wipes the other's stored data.
+      if (input.lineItems !== undefined || input.outboundChecklists !== undefined) {
+        const priorOutbound = priorMeta.outbound && typeof priorMeta.outbound === 'object' && !Array.isArray(priorMeta.outbound) ? priorMeta.outbound : {};
+        meta.outbound = {
+          lineItems: input.lineItems !== undefined ? normalizeOutboundLineItems(input.lineItems) : normalizeOutboundLineItems(priorOutbound.lineItems),
+          checklists: input.outboundChecklists !== undefined ? normalizeOutboundChecklists(input.outboundChecklists) : normalizeOutboundChecklists(priorOutbound.checklists),
+        };
+      }
       batchDetails.meta = meta;
+      // Outbound header/signatory edits persist to their existing columns (only
+      // the fields the client actually sent, so re-archiving stays non-destructive).
+      const outboundColumnMap = [
+        ['destination', 'destination'], ['shippingLine', 'shipping_line'], ['trucker', 'trucker'],
+        ['vanPlateNumber', 'van_plate_number'], ['cyLocation', 'cy_location'], ['vanType', 'van_type'],
+        ['sealNumber', 'seal_number'], ['foNumber', 'fo_number'], ['activityType', 'activity_type'],
+        ['cargoType', 'cargo_type'], ['correctiveAction', 'corrective_action'],
+        ['loadingTimeS', 'loading_time_s'], ['loadingTimeF', 'loading_time_f'],
+        ['truckerRep', 'trucker_rep'], ['truckerRepDate', 'trucker_rep_date'], ['truckerRepTime', 'trucker_rep_time'],
+        ['pickedBy', 'picked_by'], ['countedCheckedBy', 'counted_checked_by'],
+        ['loadedBy', 'loaded_by'], ['validatedBy', 'validated_by'],
+      ];
+      const outboundColumns = {};
+      for (const [key, column] of outboundColumnMap) {
+        if (input[key] !== undefined) outboundColumns[column] = String(input[key] || '').trim().slice(0, 200);
+      }
       const normalizeNumber = (value, label) => {
         const text = String(value ?? '').trim();
         if (!text) return '';
@@ -636,6 +663,7 @@ export default async function handler(req, res) {
           delivery_truck_unloading_start: times.unloadingStart || null,
           delivery_truck_unloading_end: times.unloadingEnd || null,
           delivery_truck_dwell_minutes: dwellMinutes,
+          ...outboundColumns,
           batch_details: JSON.stringify(batchDetails),
           breakdown_data: JSON.stringify(breakdown),
           remarks, status: 'Archived', archived_at: nowStamp(),

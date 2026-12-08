@@ -190,7 +190,13 @@
   #arms-print-sheet .log-entry-signature-box { min-height: 42px !important; height: 42px !important; padding: 3px 4px !important; }
   #arms-print-sheet table { font-size: 8px !important; }
   #arms-print-sheet th, #arms-print-sheet td { padding-top: 1px !important; padding-bottom: 1px !important; line-height: 1.05 !important; }
-  #arms-print-sheet.arms-print-outbound tbody tr { height: 15px !important; }
+  /* Outbound Activity Report — 44 line rows must fit a single A4 landscape page */
+  #arms-print-sheet.arms-print-outbound tbody tr { height: 11px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items { font-size: 6.5px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items tbody tr { height: 10px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items td { padding-top: 0 !important; padding-bottom: 0 !important; line-height: 10px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items th { font-size: 5.5px !important; line-height: 1.1 !important; }
+  #arms-print-sheet.arms-print-outbound header h1 { font-size: 15px !important; }
   #arms-print-sheet tr { break-inside: avoid !important; page-break-inside: avoid !important; }
   /* Fallback for engines without :has(): LogEntryPrintModal tags <body> with
      .arms-printing-log right before window.print(). These rules stand alone

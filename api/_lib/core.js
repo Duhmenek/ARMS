@@ -107,6 +107,38 @@ export const parseJson = (value, fallback) => { try { return JSON.parse(value); 
 const blankBatchRow = () => ({ batchCode: '', mfgDate: '', sap: '', plCoi: '', sledExp: '' });
 const blankBreakdown = () => ({ bagsPerPallet: '', palletsUsed: '', weightPerBag: '', totalQuantity: '' });
 const blankBreakdownBox = () => ({ bagsPerPallet: '', palletsUsed: '', qtyPerBag: '', breakdownQty: '' });
+const blankLineItem = () => ({ materialNumber: '', description: '', batch: '', qty: '', uom: '', palletBag: '', sled: '', sscc: '', loc: '', pckr: '', chkr: '', stockCondition: '', remarks: '' });
+
+// Outbound Activity Report (ALI-LFS-OPS-25-008): 44-line items table plus the
+// Y/N and OK/NOT-OK checklists. Both ride inside batch_details.meta.outbound
+// so no dedicated database columns are needed.
+const OUTBOUND_LINE_ROWS = 44;
+
+/** Pads/normalizes the stored line-item rows to a fixed 44-row grid. */
+export const normalizeOutboundLineItems = raw => Array.from({ length: OUTBOUND_LINE_ROWS }, (_, index) => {
+  const row = Array.isArray(raw) ? raw[index] || {} : {};
+  const out = blankLineItem();
+  for (const key of Object.keys(out)) out[key] = String(row[key] ?? '').trim().slice(0, 200);
+  return out;
+});
+
+/** Whitelist-filter for the Y/N and OK/NOT-OK checklist groups. */
+export const normalizeOutboundChecklists = raw => {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const group = (values, allowed) => {
+    const out = {};
+    if (values && typeof values === 'object' && !Array.isArray(values)) {
+      for (const [key, value] of Object.entries(values)) out[key] = allowed.includes(value) ? value : '';
+    }
+    return out;
+  };
+  return {
+    vanBefore: group(src.vanBefore, ['Y', 'N']),
+    palletTruck: group(src.palletTruck, ['Y', 'N']),
+    material: group(src.material, ['OK', 'NOT OK']),
+    vanAfter: group(src.vanAfter, ['Y', 'N']),
+  };
+};
 
 export const mapLogEntry = row => {
   const batches = parseJson(row.batch_details, { left: [], right: [] });
@@ -125,6 +157,8 @@ export const mapLogEntry = row => {
   };
   // ATR header/signatory fields live in batch_details.meta (no dedicated columns).
   const meta = batches && typeof batches === 'object' && !Array.isArray(batches) ? (batches.meta || {}) : {};
+  // Outbound Activity Report line items + checklists also live in batch_details.meta.outbound.
+  const outboundMeta = meta.outbound && typeof meta.outbound === 'object' && !Array.isArray(meta.outbound) ? meta.outbound : {};
   return {
     id: row.id, uniqueCode: row.unique_code, transactionType: row.transaction_type, materialNumber: row.material_number,
     locationId: row.storage_location_id || '',
@@ -155,6 +189,8 @@ export const mapLogEntry = row => {
     loadingTimeS: row.loading_time_s || '', loadingTimeF: row.loading_time_f || '',
     truckerRep: row.trucker_rep || '', truckerRepDate: row.trucker_rep_date || '', truckerRepTime: row.trucker_rep_time || '',
     pickedBy: row.picked_by || '', countedCheckedBy: row.counted_checked_by || '', loadedBy: row.loaded_by || '', validatedBy: row.validated_by || '',
+    lineItems: normalizeOutboundLineItems(outboundMeta.lineItems),
+    outboundChecklists: normalizeOutboundChecklists(outboundMeta.checklists),
   };
 };
 

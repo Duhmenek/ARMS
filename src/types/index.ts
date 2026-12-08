@@ -152,6 +152,35 @@ export interface DailyLogCount {
   submittedAt: string;
 }
 
+/** Outbound Activity Report check cell values: Y/N lists and OK/NOT-OK lists. */
+export type CheckYN = 'Y' | 'N' | '';
+export type CheckOK = 'OK' | 'NOT OK' | '';
+
+/** One row of the 44-line Activity Report line-items table (ALI-LFS-OPS-25-008). */
+export interface LogEntryLineItem {
+  materialNumber: string;   // MATERIAL #
+  description: string;      // MATERIAL DESCRIPTION
+  batch: string;            // BATCH
+  qty: string;              // QTY (numeric)
+  uom: string;              // UoM
+  palletBag: string;        // PALLET/BAG #
+  sled: string;             // SLED
+  sscc: string;             // SSCC #
+  loc: string;              // LOC
+  pckr: string;             // PCKR
+  chkr: string;             // CHKR
+  stockCondition: string;   // STOCK CONDITION
+  remarks: string;          // REMARKS
+}
+
+/** Y/N + OK/NOT-OK checklist grids of the Activity Report, keyed by row index. */
+export interface OutboundChecklists {
+  vanBefore: Record<string, CheckYN>;   // VAN/TRUCK CHECKLIST BEFORE LOADING (6 items)
+  palletTruck: Record<string, CheckYN>; // PALLET TRUCK PRE OPERATIONAL CHECKLIST (2 items)
+  material: Record<string, CheckOK>;    // MATERIAL CHECKLIST (LOADING/PUT AWAY) (9 items)
+  vanAfter: Record<string, CheckYN>;    // VAN/TRUCK CHECKLIST AFTER LOADING (1 item)
+}
+
 export interface LogEntry {
   id: string;
   uniqueCode: string;
@@ -193,7 +222,7 @@ export interface LogEntry {
   trucker?: string;               // TRUCKER
   vanPlateNumber?: string;        // VAN/PLATE NUMBER
   cyLocation?: string;            // CY LOCATION
-  vanType?: 'WV' | 'CV';          // TYPE (WV/CV)
+  vanType?: string;               // TYPE - free text (WV 45'/40'/10W, CV 45'/40'/20')
   sealNumber?: string;            // SEAL NUMBER
   foNumber?: string;              // FO NUMBER
   activityType?: 'STRIPPING/UNLOADING' | 'PUTAWAY' | 'ISSUANCE' | 'DISPATCH';  // Activity radio group
@@ -221,6 +250,9 @@ export interface LogEntry {
   countedCheckedBy?: string;        // COUNTED / CHECKED BY
   loadedBy?: string;                // LOADED BY
   validatedBy?: string;             // VALIDATED BY
+  // Activity Report 44-line items + checklists (persisted in batch_details.meta.outbound)
+  lineItems?: LogEntryLineItem[];
+  outboundChecklists?: OutboundChecklists;
   // Legacy fields (keeping for backward compatibility)
   outboundTo?: string;
   driver?: string;
@@ -323,7 +355,7 @@ export interface LogEntryCompletionInput {
   trucker?: string;               // TRUCKER
   vanPlateNumber?: string;        // VAN/PLATE NUMBER
   cyLocation?: string;            // CY LOCATION
-  vanType?: 'WV' | 'CV';          // TYPE (WV/CV)
+  vanType?: string;               // TYPE - free text (WV 45'/40'/10W, CV 45'/40'/20')
   sealNumber?: string;            // SEAL NUMBER
   foNumber?: string;              // FO NUMBER
   activityType?: 'STRIPPING/UNLOADING' | 'PUTAWAY' | 'ISSUANCE' | 'DISPATCH';  // Activity radio
@@ -347,6 +379,9 @@ export interface LogEntryCompletionInput {
   countedCheckedBy?: string;        // COUNTED / CHECKED BY
   loadedBy?: string;                // LOADED BY
   validatedBy?: string;             // VALIDATED BY
+  // Activity Report 44-line items + checklists (persisted in batch_details.meta.outbound)
+  lineItems?: LogEntryLineItem[];
+  outboundChecklists?: OutboundChecklists;
   // Legacy fields (keeping for backward compatibility)
   outboundTo?: string;
   driver?: string;

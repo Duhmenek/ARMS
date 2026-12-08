@@ -29,6 +29,38 @@ const userView = user => ({ id:user.id, name:user.full_name, email:user.email, r
 const blankBatchRow = () => ({batchCode:'',mfgDate:'',sap:'',plCoi:'',sledExp:''});
 const blankBreakdown = () => ({bagsPerPallet:'',palletsUsed:'',weightPerBag:'',totalQuantity:''});
 const blankBreakdownBox = () => ({bagsPerPallet:'',palletsUsed:'',qtyPerBag:'',breakdownQty:''});
+const blankLineItem = () => ({materialNumber:'',description:'',batch:'',qty:'',uom:'',palletBag:'',sled:'',sscc:'',loc:'',pckr:'',chkr:'',stockCondition:'',remarks:''});
+
+// Outbound Activity Report (ALI-LFS-OPS-25-008): 44-line items table plus the
+// Y/N and OK/NOT-OK checklists. Both ride inside batch_details.meta.outbound
+// so no dedicated database columns are needed.
+const OUTBOUND_LINE_ROWS = 44;
+
+/** Pads/normalizes the stored line-item rows to a fixed 44-row grid. */
+const normalizeOutboundLineItems = raw => Array.from({ length: OUTBOUND_LINE_ROWS }, (_, index) => {
+  const row = Array.isArray(raw) ? raw[index] || {} : {};
+  const out = blankLineItem();
+  for (const key of Object.keys(out)) out[key] = String(row[key] ?? '').trim().slice(0, 200);
+  return out;
+});
+
+/** Whitelist-filter for the Y/N and OK/NOT-OK checklist groups. */
+const normalizeOutboundChecklists = raw => {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const group = (values, allowed) => {
+    const out = {};
+    if (values && typeof values === 'object' && !Array.isArray(values)) {
+      for (const [key, value] of Object.entries(values)) out[key] = allowed.includes(value) ? value : '';
+    }
+    return out;
+  };
+  return {
+    vanBefore: group(src.vanBefore, ['Y', 'N']),
+    palletTruck: group(src.palletTruck, ['Y', 'N']),
+    material: group(src.material, ['OK', 'NOT OK']),
+    vanAfter: group(src.vanAfter, ['Y', 'N']),
+  };
+};
 const parseJson = (value, fallback) => { try { return JSON.parse(value); } catch { return fallback; } };
 const mapLogEntry = row => {
   const batches=parseJson(row.batch_details,{left:[],right:[]});
@@ -47,6 +79,8 @@ const mapLogEntry = row => {
   };
   // ATR header/signatory fields live in batch_details.meta (no dedicated columns).
   const meta=batches&&typeof batches==='object'&&!Array.isArray(batches)?(batches.meta||{}):{};
+  // Outbound Activity Report line items + checklists also live in batch_details.meta.outbound.
+  const outboundMeta=meta.outbound&&typeof meta.outbound==='object'&&!Array.isArray(meta.outbound)?meta.outbound:{};
   return {
     id:row.id,uniqueCode:row.unique_code,transactionType:row.transaction_type,materialNumber:row.material_number,
     locationId:row.storage_location_id||"",
@@ -75,6 +109,13 @@ const mapLogEntry = row => {
     batchDetails:{left:normalizeRows("left"),right:normalizeRows("right")},
     breakdown:{left:normalizeBreakdown("left"),right:normalizeBreakdown("right")},
     remarks:row.remarks||"",status:row.status||"Pre-Print",createdBy:row.created_by_name||"",createdAt:row.created_at,
+    // Additional Outbound signatory fields
+    preparedBy:row.prepared_by||"",approvedBy:row.approved_by||"",
+    loadingTimeS:row.loading_time_s||"",loadingTimeF:row.loading_time_f||"",
+    truckerRep:row.trucker_rep||"",truckerRepDate:row.trucker_rep_date||"",truckerRepTime:row.trucker_rep_time||"",
+    pickedBy:row.picked_by||"",countedCheckedBy:row.counted_checked_by||"",loadedBy:row.loaded_by||"",validatedBy:row.validated_by||"",
+    lineItems:normalizeOutboundLineItems(outboundMeta.lineItems),
+    outboundChecklists:normalizeOutboundChecklists(outboundMeta.checklists),
   };
 };
 const recordView = row => ({
@@ -758,7 +799,33 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
   for (const key of ['plant','testWeight','materialDoc','deliveryBy','postedBy']) {
     if (input[key]!==undefined) meta[key]=String(input[key]||'').trim().slice(0,200);
   }
+  // Outbound Activity Report (ALI-LFS-OPS-25-008): line items + checklists ride
+  // inside batch_details.meta.outbound. Merged non-destructively so archiving
+  // one form never wipes the other's stored data.
+  if (input.lineItems!==undefined||input.outboundChecklists!==undefined) {
+    const priorOutbound=priorMeta.outbound&&typeof priorMeta.outbound==='object'&&!Array.isArray(priorMeta.outbound)?priorMeta.outbound:{};
+    meta.outbound={
+      lineItems:input.lineItems!==undefined?normalizeOutboundLineItems(input.lineItems):normalizeOutboundLineItems(priorOutbound.lineItems),
+      checklists:input.outboundChecklists!==undefined?normalizeOutboundChecklists(input.outboundChecklists):normalizeOutboundChecklists(priorOutbound.checklists),
+    };
+  }
   batchDetails.meta=meta;
+  // Outbound header/signatory edits persist to their existing columns (only the
+  // fields the client actually sent, so re-archiving stays non-destructive).
+  const outboundColumnMap=[
+    ['destination','destination'],['shippingLine','shipping_line'],['trucker','trucker'],
+    ['vanPlateNumber','van_plate_number'],['cyLocation','cy_location'],['vanType','van_type'],
+    ['sealNumber','seal_number'],['foNumber','fo_number'],['activityType','activity_type'],
+    ['cargoType','cargo_type'],['correctiveAction','corrective_action'],
+    ['loadingTimeS','loading_time_s'],['loadingTimeF','loading_time_f'],
+    ['truckerRep','trucker_rep'],['truckerRepDate','trucker_rep_date'],['truckerRepTime','trucker_rep_time'],
+    ['pickedBy','picked_by'],['countedCheckedBy','counted_checked_by'],
+    ['loadedBy','loaded_by'],['validatedBy','validated_by'],
+  ];
+  const outboundColumns={};
+  for (const [key,column] of outboundColumnMap) {
+    if (input[key]!==undefined) outboundColumns[column]=String(input[key]||'').trim().slice(0,200);
+  }
   const normalizeNumber=(value,label)=>{
     const text=String(value??'').trim();
     if(!text) return '';
@@ -808,6 +875,10 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
       batch_details=?,breakdown_data=?,remarks=?,status='Archived',archived_at=CURRENT_TIMESTAMP WHERE id=?`)
       .run(conditions.materialCondition||null,conditions.truckCvCondition||null,conditions.noInfestation||null,conditions.truckCvOdor||null,conditions.truckCvSeal||null,
         times.gateIn||null,times.unloadingStart||null,times.unloadingEnd||null,dwellMinutes,JSON.stringify(batchDetails),JSON.stringify(breakdown),remarks,prior.id);
+    if (Object.keys(outboundColumns).length) {
+      const sets=Object.keys(outboundColumns).map(column=>`${column}=?`).join(',');
+      db.prepare(`UPDATE log_entries SET ${sets} WHERE id=?`).run(...Object.values(outboundColumns),prior.id);
+    }
 
     const totalPallets=['left','right'].reduce((sum,side)=>{
       const boxesPallets=breakdown[side].boxes.reduce((acc,box)=>acc+(Number(box.palletsUsed)||0),0);
