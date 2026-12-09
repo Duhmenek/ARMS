@@ -240,22 +240,32 @@ const MAX_FILES_PER_WEEK = 140;
 // (W01-W52), NOT ISO weeks. January always starts at W01 (never spills into
 // the previous year's W53) and December always ends at W52. Each month covers
 // 4 weeks (560 files) or 5 weeks (700 files); the 12 months total exactly 52.
-const CUMULATIVE_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+// Fixed distribution: Jan:4, Feb:4, Mar:5, Apr:4, May:5, Jun:4, Jul:4, Aug:5, Sep:4, Oct:4, Nov:5, Dec:4
+const WEEKS_PER_MONTH = [4, 4, 5, 4, 5, 4, 4, 5, 4, 4, 5, 4];
+const START_WEEK_PER_MONTH = [1, 5, 9, 14, 18, 23, 27, 31, 36, 40, 44, 49];
 const isLeapYear = year => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-const daysBeforeMonth = (year, month) => {
-  const days = CUMULATIVE_DAYS[month - 1];
-  return month > 2 && isLeapYear(year) ? days + 1 : days;
-};
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const daysInMonthOf = (year, month) =>
   month === 2 ? (isLeapYear(year) ? 29 : 28) : DAYS_IN_MONTH[month - 1];
 
+function getContinuousWeek(date, monthOverride) {
+  const year = date.getFullYear();
+  const month = monthOverride !== undefined ? monthOverride : (date.getMonth() + 1);
+  const day = date.getDate();
+  
+  const startWeek = START_WEEK_PER_MONTH[month - 1];
+  const daysInMonth = daysInMonthOf(year, month);
+  const weeksInMonth = WEEKS_PER_MONTH[month - 1];
+  const weeksBefore = weeksInMonth - 1;
+  const weekOffset = Math.min(weeksBefore, Math.floor((day - 1) * weeksInMonth / daysInMonth));
+  
+  return startWeek + weekOffset;
+}
+
 function getMonthWeekRange(year, month) {
-  const daysBefore = daysBeforeMonth(year, month);
-  const daysThrough = daysBefore + daysInMonthOf(year, month);
-  const startWeek = Math.floor(daysBefore / 7) + 1;
-  const endWeek = Math.max(startWeek, Math.floor(daysThrough / 7));
-  return { startWeek, endWeek, weeksInMonth: endWeek - startWeek + 1 };
+  const startWeek = START_WEEK_PER_MONTH[month - 1];
+  const endWeek = startWeek + WEEKS_PER_MONTH[month - 1] - 1;
+  return { startWeek, endWeek, weeksInMonth: WEEKS_PER_MONTH[month - 1] };
 }
 
 function getMonthCapacity(year, month) {
@@ -443,21 +453,46 @@ function generateArmsRef(transactionType) {
   const next = existing ? (Number(existing.arms_ref.slice(start.length)) || 0) + 1 : 1;
   return `${start}${String(next).padStart(3,'0')}`;
 }
-function nextLogUniqueCode() {
-  const { year, week, prefix } = logCodeParts(new Date());
-  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_week,counter)
-    SELECT ?,?,COALESCE(MAX(cccc),0) FROM (
-      SELECT CAST(substr(unique_code,5,5) AS INTEGER) AS cccc FROM log_entries WHERE substr(unique_code,1,4)=? AND length(unique_code)=9
+function nextLogUniqueCode(entryDate) {
+  // Parse entryDate string in Asia/Manila timezone
+  let dateObj;
+  if (entryDate) {
+    const iso = String(entryDate).trim();
+    const isoMatch = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+      // YYYY-MM-DD format - interpret as local date
+      dateObj = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    } else {
+      const slash = iso.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+      if (slash) {
+        // MM/DD/YYYY format - interpret as local date
+        dateObj = new Date(Number(slash[3]), Number(slash[1]) - 1, Number(slash[2]));
+      } else {
+        dateObj = new Date(iso);
+      }
+    }
+  } else {
+    dateObj = new Date();
+  }
+  
+  const parts = logCodeParts(dateObj);
+  const { year, week, prefix, month } = parts;
+  
+  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_month,code_week,counter)
+    SELECT ?,?,?,?,COALESCE(MAX(cccc),0) FROM (
+      SELECT CAST(substr(unique_code,7,5) AS INTEGER) AS cccc FROM log_entries WHERE substr(unique_code,1,6)=? AND length(unique_code)=11
       UNION ALL
-      SELECT CAST(substr(arms_ref,5,5) AS INTEGER) AS cccc FROM records WHERE substr(arms_ref,1,4)=? AND length(arms_ref)=9
+      SELECT CAST(substr(arms_ref,7,5) AS INTEGER) AS cccc FROM records WHERE substr(arms_ref,1,6)=? AND length(arms_ref)=11
     )`;
-  db.prepare(seed).run(year, week, prefix, prefix);
-  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, week, prefix, prefix);
-  const advance = `INSERT INTO unique_code_counters(code_year,code_week,counter) VALUES(?,?,1)
-    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99999 RETURNING counter`;
-  const result = db.prepare(advance).get(year, week);
-  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, week);
-  if (!result || result.counter > 99999) throw new Error('This year-week has reached the 99999 log-entry code limit.');
+  db.prepare(seed).run(year, month, week, prefix, prefix);
+  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, month, week, prefix, prefix);
+  
+  const advance = `INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,1)
+    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99999 RETURNING counter`;
+  const result = db.prepare(advance).get(year, month, week);
+  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, month, week);
+  
+  if (!result || result.counter > 99999) throw new Error('This year-month-week has reached the 99999 log-entry code limit.');
   return `${prefix}${String(result.counter).padStart(5,'0')}`;
 }
 function saveRecord(input, user, id = uuid()) {
@@ -726,7 +761,7 @@ app.post('/api/private/log-entries', (req,res) => {
   }
 
   const create = db.transaction(() => {
-    const uniqueCode = nextLogUniqueCode();
+    const uniqueCode = nextLogUniqueCode(input.date);
     const id = uuid();
     
     if (transactionType === "Inbound") {

@@ -9,26 +9,38 @@ export const SESSION_DAYS = Number(process.env.SESSION_DAYS || 30);
 export const DEFAULT_FOLDER_CAPACITY = Number(process.env.DEFAULT_FOLDER_CAPACITY || 28);
 export const MAX_FILES_PER_WEEK = 140;   // per week folder (continuous calendar weeks, 52 per year)
 
-// Month-based week numbering: week folders belong to the calendar year
-// (W01-W52), NOT ISO weeks. January always starts at W01 (never spills into
-// the previous year's W53) and December always ends at W52. Each month covers
-// 4 weeks (560 files) or 5 weeks (700 files); the 12 months total exactly 52.
-const CUMULATIVE_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+// Fixed week distribution: each month covers exactly 4 or 5 weeks, totaling 52 weeks per year
+// Jan: 4, Feb: 4, Mar: 5, Apr: 4, May: 5, Jun: 4, Jul: 4, Aug: 5, Sep: 4, Oct: 4, Nov: 5, Dec: 4
+const WEEKS_PER_MONTH = [4, 4, 5, 4, 5, 4, 4, 5, 4, 4, 5, 4];
+const START_WEEK_PER_MONTH = [1, 5, 9, 14, 18, 23, 27, 31, 36, 40, 44, 49];
+
 const isLeapYear = year => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-const daysBeforeMonth = (year, month) => {
-  const days = CUMULATIVE_DAYS[month - 1];
-  return month > 2 && isLeapYear(year) ? days + 1 : days;
-};
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const daysInMonthOf = (year, month) =>
   month === 2 ? (isLeapYear(year) ? 29 : 28) : DAYS_IN_MONTH[month - 1];
 
+/**
+ * Returns the continuous week number (01-52) for the given date.
+ * Uses strict month-based distribution guaranteeing W01-W52 within the same year.
+ */
+export function getContinuousWeek(date, year, month) {
+  const y = year !== undefined ? year : date.getFullYear();
+  const m = month !== undefined ? month : (date.getMonth() + 1);
+  const day = date.getDate();
+  
+  const startWeek = START_WEEK_PER_MONTH[m - 1];
+  const daysInMonth = daysInMonthOf(y, m);
+  const weeksInMonth = WEEKS_PER_MONTH[m - 1];
+  const weeksBefore = weeksInMonth - 1;
+  const weekOffset = Math.min(weeksBefore, Math.floor((day - 1) * weeksInMonth / daysInMonth));
+  
+  return startWeek + weekOffset;
+}
+
 export function getMonthWeekRange(year, month) {
-  const daysBefore = daysBeforeMonth(year, month);
-  const daysThrough = daysBefore + daysInMonthOf(year, month);
-  const startWeek = Math.floor(daysBefore / 7) + 1;
-  const endWeek = Math.max(startWeek, Math.floor(daysThrough / 7));
-  return { startWeek, endWeek, weeksInMonth: endWeek - startWeek + 1 };
+  const startWeek = START_WEEK_PER_MONTH[month - 1];
+  const endWeek = startWeek + WEEKS_PER_MONTH[month - 1] - 1;
+  return { startWeek, endWeek, weeksInMonth: WEEKS_PER_MONTH[month - 1] };
 }
 
 // Dynamic monthly capacity: weeks in month × 140 (always 560 or 700, never ≤ 0)
@@ -43,24 +55,39 @@ export const userView = user => ({ id: user.id, name: user.full_name, email: use
 
 // ---------------------------------------------------------------------------
 // Unique-code series (logCodeParts in server/db.js)
-// New format: YYWWSSSSS (year, continuous week W01-W52, 5-digit global sequence)
+// New format: YYMMWWSSSSS (year, month 01-12, continuous week W01-W52, 5-digit global sequence)
 // ---------------------------------------------------------------------------
 export function logCodeParts(date = new Date()) {
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
-  // Use continuous calendar week: January 1 = W01, never resets within year, max W52
-  const dayOfYear = () => {
-    const utcDate = new Date(Date.UTC(year, 0, 1));
-    const daysFromJan1 = Math.floor((date.getTime() - utcDate.getTime()) / 86400000);
-    return daysFromJan1 + 1; // 1-indexed day of year
-  };
-  const week = Math.floor((dayOfYear() - 1) / 7) + 1; // W01-W52
-  const prefix = `${String(year % 100).padStart(2, '0')}${String(week).padStart(2, '0')}`;
+  const week = getContinuousWeek(date, year, month);
+  const prefix = `${String(year % 100).padStart(2, '0')}${String(month).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYMMWW format (e.g., "261249")
   return { year, month, week, prefix };
 }
 
-export async function nextLogUniqueCode() {
-  const { year, month, week, prefix } = logCodeParts(new Date());
+export async function nextLogUniqueCode(entryDate) {
+  // Parse entryDate string (YYYY-MM-DD, MM/DD/YYYY, or ISO timestamp) in Asia/Manila timezone
+  let dateObj;
+  if (entryDate) {
+    const iso = String(entryDate).trim();
+    const isoMatch = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+      // YYYY-MM-DD format - interpret as Asia/Manila local date
+      dateObj = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    } else {
+      const slash = iso.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+      if (slash) {
+        // MM/DD/YYYY format - interpret as Asia/Manila local date
+        dateObj = new Date(Number(slash[3]), Number(slash[1]) - 1, Number(slash[2]));
+      } else {
+        dateObj = new Date(iso);
+      }
+    }
+  } else {
+    dateObj = new Date();
+  }
+  
+  const { year, month, week, prefix } = logCodeParts(dateObj);
   const code = await run(sb.rpc('next_log_unique_code', { p_year: year, p_month: month, p_week: week, p_prefix: prefix }));
   return code;
 }

@@ -27,22 +27,36 @@ export const db = {
 // (W01-W52), NOT ISO weeks. January always starts at W01 (never spills into
 // the previous year's W53) and December always ends at W52. Each month covers
 // 4 weeks (560 files) or 5 weeks (700 files); the 12 months total exactly 52.
-const CUMULATIVE_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+// Fixed distribution: Jan:4, Feb:4, Mar:5, Apr:4, May:5, Jun:4, Jul:4, Aug:5, Sep:4, Oct:4, Nov:5, Dec:4
+const WEEKS_PER_MONTH = [4, 4, 5, 4, 5, 4, 4, 5, 4, 4, 5, 4];
+const START_WEEK_PER_MONTH = [1, 5, 9, 14, 18, 23, 27, 31, 36, 40, 44, 49];
 const isLeapYear = year => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-const daysBeforeMonth = (year, month) => {
-  const days = CUMULATIVE_DAYS[month - 1];
-  return month > 2 && isLeapYear(year) ? days + 1 : days;
-};
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const daysInMonthOf = (year, month) =>
   month === 2 ? (isLeapYear(year) ? 29 : 28) : DAYS_IN_MONTH[month - 1];
 
+/**
+ * Returns the continuous week number (01-52) for the given date.
+ * Uses strict month-based distribution guaranteeing W01-W52 within the same year.
+ */
+export function getContinuousWeek(date, year, month) {
+  const y = year !== undefined ? year : date.getFullYear();
+  const m = month !== undefined ? month : (date.getMonth() + 1);
+  const day = date.getDate();
+  
+  const startWeek = START_WEEK_PER_MONTH[m - 1];
+  const daysInMonth = daysInMonthOf(y, m);
+  const weeksInMonth = WEEKS_PER_MONTH[m - 1];
+  const weeksBefore = weeksInMonth - 1;
+  const weekOffset = Math.min(weeksBefore, Math.floor((day - 1) * weeksInMonth / daysInMonth));
+  
+  return startWeek + weekOffset;
+}
+
 export function getMonthWeekRange(year, month) {
-  const daysBefore = daysBeforeMonth(year, month);
-  const daysThrough = daysBefore + daysInMonthOf(year, month);
-  const startWeek = Math.floor(daysBefore / 7) + 1;
-  const endWeek = Math.max(startWeek, Math.floor(daysThrough / 7));
-  return { startWeek, endWeek, weeksInMonth: endWeek - startWeek + 1 };
+  const startWeek = START_WEEK_PER_MONTH[month - 1];
+  const endWeek = startWeek + WEEKS_PER_MONTH[month - 1] - 1;
+  return { startWeek, endWeek, weeksInMonth: WEEKS_PER_MONTH[month - 1] };
 }
 
 // Dynamic capacity per month: weeks in month × 140 (always 560 or 700, never ≤ 0)
@@ -361,31 +375,92 @@ sqlite.exec(`UPDATE records SET physical_status='Borrowed',
   physical_borrowed_at=COALESCE((SELECT COALESCE(approved_date,created_at) FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_borrowed_at,updated_at)
   WHERE status='Borrowed' AND physical_status<>'Borrowed'`);
 
-// Sequential YYWWSSSSS global counters - continuous 5-digit sequence per year-week.
-// Max 99999 files per year-week, never resets across weeks.
+// Sequential YYMMWWSSSSS global counters - continuous 5-digit sequence per year-month-week.
+// Max 99999 files per year-month-week, never resets across weeks.
 // log_code_counters remains a mirror so either name stays in sync.
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS unique_code_counters (
-  code_year INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
   counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
-  PRIMARY KEY(code_year, code_week)
+  PRIMARY KEY(code_year, code_month, code_week)
+);
+
+CREATE TABLE IF NOT EXISTS log_code_counters (
+  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
+  PRIMARY KEY(code_year, code_month, code_week)
 );
 `);
 
+// Get continuous week from date, with optional month override
+function getContinuousWeek(date, monthOverride) {
+  const year = date.getFullYear();
+  const month = monthOverride !== undefined ? monthOverride : (date.getMonth() + 1);
+  const day = date.getDate();
+  
+  const startWeek = START_WEEK_PER_MONTH[month - 1];
+  const daysInMonth = daysInMonthOf(year, month);
+  const weeksInMonth = WEEKS_PER_MONTH[month - 1];
+  const weeksBefore = weeksInMonth - 1;
+  const weekOffset = Math.min(weeksBefore, Math.floor((day - 1) * weeksInMonth / daysInMonth));
+  
+  return startWeek + weekOffset;
+}
+
 export function logCodeParts(date = new Date()) {
-  // Continuous calendar week: W01-W52, January 1 = W01, never resets within year.
-  // Format: YYWWSSSSS (year, week, 5-digit global sequence)
+  // Format: YYMMWWSSSSS (year, month 01-12, continuous week 01-52, 5-digit global sequence)
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
-  // Use continuous calendar week: January 1 = W01, max W52
-  const dayOfYear = () => {
-    const utcDate = new Date(Date.UTC(year, 0, 1));
-    const daysFromJan1 = Math.floor((date.getTime() - utcDate.getTime()) / 86400000);
-    return daysFromJan1 + 1; // 1-indexed day of year
-  };
-  const week = Math.floor((dayOfYear() - 1) / 7) + 1; // W01-W52
-  const prefix = `${String(year % 100).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYWW format (e.g., "2649")
+  const week = getContinuousWeek(date, month);
+  const prefix = `${String(year % 100).padStart(2, '0')}${String(month).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYMMWW format (e.g., "261249")
   return { year, month, week, prefix };
+}
+
+/**
+ * Generates next unique code for a specific entry date.
+ * @param {string|Date} entryDate - The filing/entry date (YYYY-MM-DD, MM/DD/YYYY, or Date object)
+ * @returns {Promise<string>} - The generated 11-digit unique code (YYMMWWSSSSS)
+ */
+export async function nextLogUniqueCode(entryDate) {
+  // Parse entryDate string in Asia/Manila timezone
+  let dateObj;
+  if (entryDate) {
+    const iso = String(entryDate).trim();
+    const isoMatch = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+      // YYYY-MM-DD format - interpret as local date
+      dateObj = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    } else {
+      const slash = iso.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+      if (slash) {
+        // MM/DD/YYYY format - interpret as local date
+        dateObj = new Date(Number(slash[3]), Number(slash[1]) - 1, Number(slash[2]));
+      } else {
+        dateObj = new Date(iso);
+      }
+    }
+  } else {
+    dateObj = new Date();
+  }
+  
+  const { year, month, week, prefix } = logCodeParts(dateObj);
+  
+  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_month,code_week,counter)
+    SELECT ?,?,?,COALESCE(MAX(cccc),0) FROM (
+      SELECT CAST(substr(unique_code,7,5) AS INTEGER) AS cccc FROM log_entries WHERE substr(unique_code,1,6)=? AND length(unique_code)=11
+      UNION ALL
+      SELECT CAST(substr(arms_ref,7,5) AS INTEGER) AS cccc FROM records WHERE substr(arms_ref,1,6)=? AND length(arms_ref)=11
+    )`;
+  db.prepare(seed).run(year, month, week, prefix, prefix);
+  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, month, week, prefix, prefix);
+  
+  const advance = `INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,1)
+    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99999 RETURNING counter`;
+  const result = db.prepare(advance).get(year, month, week);
+  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, month, week);
+  
+  if (!result || result.counter > 99999) throw new Error('This year-month-week has reached the 99999 log-entry code limit.');
+  return `${prefix}${String(result.counter).padStart(5,'0')}`;
 }
 
 function entryDate(grDate, uniqueCode, createdAt) {
@@ -401,31 +476,33 @@ function entryDate(grDate, uniqueCode, createdAt) {
 }
 
 function syncUniqueCodeCounters() {
-  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_week,counter) VALUES(?,?,?)
-    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
-  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_week,counter) VALUES(?,?,?)
-    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
+  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
+    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
+  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
+    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
   const codes = [
-    // 9-digit format: YYWWSSSSS (8 chars prefix + 5-digit sequence = 9 total, but we look for 9-digit codes)
-    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
-    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    // 11-digit format: YYMMWWSSSSS (6 chars prefix + 5-digit sequence = 11 total)
+    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
   ];
   const maxByPrefix = new Map();
   for (const row of codes) {
-    const prefix = row.code.slice(0, 4); // YYWW (4 chars)
-    const series = Number(row.code.slice(4, 9)) || 0; // 5-digit sequence
+    const prefix = row.code.slice(0, 6); // YYMMWW (6 chars)
+    const series = Number(row.code.slice(6, 11)) || 0; // 5-digit sequence
     const current = maxByPrefix.get(prefix);
     if (!current || series > current.series) {
       maxByPrefix.set(prefix, {
         year: 2000 + Number(prefix.slice(0, 2)),
-        week: Number(prefix.slice(2, 4)),
+        month: Number(prefix.slice(2, 4)),
+        week: Number(prefix.slice(4, 6)),
         series,
       });
     }
   }
   for (const bucket of maxByPrefix.values()) {
-    upsert.run(bucket.year, bucket.week, bucket.series);
-    mirror.run(bucket.year, bucket.week, bucket.series);
+    if (bucket.month < 1 || bucket.month > 12 || bucket.week < 1 || bucket.week > 52 || bucket.series < 0 || bucket.series > 99999) continue;
+    upsert.run(bucket.year, bucket.month, bucket.week, bucket.series);
+    mirror.run(bucket.year, bucket.month, bucket.week, bucket.series);
   }
 }
 
@@ -454,21 +531,13 @@ function migrateLegacyLogUniqueCodes() {
     if (!nextSeries.has(parts.prefix)) {
       let max = 0;
       for (const code of used) {
-        // Handle both 9-digit (YYWWSSSSS) and legacy 8-digit (YYMMWWNN) codes
-        if (String(code).length === 9 && String(code).startsWith(parts.prefix)) max = Math.max(max, Number(String(code).slice(4, 9)) || 0);
-        // Also check legacy 8-digit codes by extracting their year-week
-        if (String(code).length === 8) {
-          const legacyYear = Number(String(code).slice(0, 2)) + 2000;
-          const legacyMonth = Number(String(code).slice(2, 4));
-          // Compute week for this legacy month
-          const legacyDay = 1;
-          const legacyDate = new Date(Date.UTC(legacyYear, legacyMonth - 1, legacyDay));
-          const legacyDays = Math.floor((legacyDate.getTime() - new Date(Date.UTC(legacyYear, 0, 1)).getTime()) / 86400000) + 1;
-          const legacyWeek = Math.floor((legacyDays - 1) / 7) + 1;
-          const legacyPrefix = `${String(legacyYear % 100).padStart(2, '0')}${String(legacyWeek).padStart(2, '0')}`;
-          if (legacyPrefix === parts.prefix) {
-            max = Math.max(max, Number(String(code).slice(6, 8)) || 0);
-          }
+        // Handle 11-digit (YYMMWWSSSSS) codes
+        if (String(code).length === 11 && String(code).startsWith(parts.prefix)) {
+          max = Math.max(max, Number(String(code).slice(6, 11)) || 0);
+        }
+        // Handle legacy 8-digit (YYMMWWNN) codes with matching YYMMWW prefix
+        if (String(code).length === 8 && String(code).startsWith(parts.prefix)) {
+          max = Math.max(max, Number(String(code).slice(6, 8)) || 0);
         }
       }
       nextSeries.set(parts.prefix, max);

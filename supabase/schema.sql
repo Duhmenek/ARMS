@@ -274,17 +274,15 @@ CREATE TABLE IF NOT EXISTS dropdown_options (
 
 -- ---------------------------------------------- unique_code_counters --------
 CREATE TABLE IF NOT EXISTS unique_code_counters (
-  code_year integer NOT NULL,
-  code_week integer NOT NULL,
+  code_year integer NOT NULL, code_month integer NOT NULL, code_week integer NOT NULL,
   counter integer NOT NULL DEFAULT 0 CHECK (counter BETWEEN 0 AND 99999),
-  PRIMARY KEY (code_year, code_week)
+  PRIMARY KEY (code_year, code_month, code_week)
 );
 
 CREATE TABLE IF NOT EXISTS log_code_counters (
-  code_year integer NOT NULL,
-  code_week integer NOT NULL,
+  code_year integer NOT NULL, code_month integer NOT NULL, code_week integer NOT NULL,
   counter integer NOT NULL DEFAULT 0 CHECK (counter BETWEEN 0 AND 99999),
-  PRIMARY KEY (code_year, code_week)
+  PRIMARY KEY (code_year, code_month, code_week)
 );
 
 -- ------------------------------------------------------ material_master -----
@@ -417,7 +415,7 @@ CREATE TRIGGER records_enforce_week_capacity_update
   FOR EACH ROW EXECUTE FUNCTION enforce_week_capacity();
 
 -- ============================================================================
--- Atomic weekly unique-code counter (YYMMWWNN series), ported from
+-- Atomic weekly unique-code counter (YYMMWWSSSSS series), ported from
 -- nextLogUniqueCode() in server/index.js. Returns the next counter value.
 -- ============================================================================
 -- Port of nextLogUniqueCode() in server/index.js:
@@ -426,36 +424,36 @@ CREATE TRIGGER records_enforce_week_capacity_update
 --   2. Advance the counter by 1, unless it has reached 99999 (the WHERE clause
 --      makes the DO UPDATE a no-op and RETURNING yields no row -> error).
 --   3. Mirror the same value into log_code_counters.
---   Returns the full 9-character unique code '<prefix><SSSSS>'.
+--   Returns the full 11-character unique code '<prefix><SSSSS>'.
 CREATE OR REPLACE FUNCTION next_log_unique_code(p_year integer, p_month integer, p_week integer, p_prefix text)
 RETURNS text LANGUAGE plpgsql AS $$
 DECLARE
   result integer;
 BEGIN
-  INSERT INTO unique_code_counters(code_year, code_week, counter)
-  SELECT p_year, p_week, COALESCE(MAX(s.series), 0) FROM (
-    SELECT CAST(substr(unique_code, 5, 5) AS integer) AS series FROM log_entries
-      WHERE substr(unique_code, 1, 4) = p_prefix AND length(unique_code) = 9
+  INSERT INTO unique_code_counters(code_year, code_month, code_week, counter)
+  SELECT p_year, p_month, p_week, COALESCE(MAX(s.series), 0) FROM (
+    SELECT CAST(substr(unique_code, 7, 5) AS integer) AS series FROM log_entries
+      WHERE substr(unique_code, 1, 6) = p_prefix AND length(unique_code) = 11
     UNION ALL
-    SELECT CAST(substr(arms_ref, 5, 5) AS integer) AS series FROM records
-      WHERE substr(arms_ref, 1, 4) = p_prefix AND length(arms_ref) = 9
+    SELECT CAST(substr(arms_ref, 7, 5) AS integer) AS series FROM records
+      WHERE substr(arms_ref, 1, 6) = p_prefix AND length(arms_ref) = 11
   ) s
-  ON CONFLICT (code_year, code_week) DO NOTHING;
+  ON CONFLICT (code_year, code_month, code_week) DO NOTHING;
 
-  INSERT INTO log_code_counters(code_year, code_week, counter)
-  SELECT p_year, p_week, COALESCE(MAX(s.series), 0) FROM (
-    SELECT CAST(substr(unique_code, 5, 5) AS integer) AS series FROM log_entries
-      WHERE substr(unique_code, 1, 4) = p_prefix AND length(unique_code) = 9
+  INSERT INTO log_code_counters(code_year, code_month, code_week, counter)
+  SELECT p_year, p_month, p_week, COALESCE(MAX(s.series), 0) FROM (
+    SELECT CAST(substr(unique_code, 7, 5) AS integer) AS series FROM log_entries
+      WHERE substr(unique_code, 1, 6) = p_prefix AND length(unique_code) = 11
     UNION ALL
-    SELECT CAST(substr(arms_ref, 5, 5) AS integer) AS series FROM records
-      WHERE substr(arms_ref, 1, 4) = p_prefix AND length(arms_ref) = 9
+    SELECT CAST(substr(arms_ref, 7, 5) AS integer) AS series FROM records
+      WHERE substr(arms_ref, 1, 6) = p_prefix AND length(arms_ref) = 11
   ) s
-  ON CONFLICT (code_year, code_week) DO NOTHING;
+  ON CONFLICT (code_year, code_month, code_week) DO NOTHING;
 
   WITH adv AS (
-    INSERT INTO unique_code_counters(code_year, code_week, counter)
-    VALUES (p_year, p_week, 1)
-    ON CONFLICT (code_year, code_week)
+    INSERT INTO unique_code_counters(code_year, code_month, code_week, counter)
+    VALUES (p_year, p_month, p_week, 1)
+    ON CONFLICT (code_year, code_month, code_week)
     DO UPDATE SET counter = unique_code_counters.counter + 1
       WHERE unique_code_counters.counter < 99999
     RETURNING counter
@@ -463,12 +461,12 @@ BEGIN
   SELECT counter INTO result FROM adv;
 
   IF result IS NULL OR result > 99999 THEN
-    RAISE EXCEPTION 'This year-week has reached the 99999 log-entry code limit.';
+    RAISE EXCEPTION 'This year-month-week has reached the 99999 log-entry code limit.';
   END IF;
 
   UPDATE log_code_counters
     SET counter = result
-    WHERE code_year = p_year AND code_week = p_week;
+    WHERE code_year = p_year AND code_month = p_month AND code_week = p_week;
 
   RETURN p_prefix || lpad(result::text, 5, '0');
 END;
@@ -986,15 +984,15 @@ INSERT INTO dropdown_options ("id", "category", "value", "paired_value", "create
 ON CONFLICT DO NOTHING;
 
 -- unique_code_counters: 2 rows
-INSERT INTO unique_code_counters ("code_year", "code_week", "counter") VALUES
-  (2026, 49, 2),
-  (2024, 49, 1)
+INSERT INTO unique_code_counters ("code_year", "code_month", "code_week", "counter") VALUES
+  (2026, 12, 49, 2),
+  (2024, 12, 49, 1)
 ON CONFLICT DO NOTHING;
 
 -- log_code_counters: 2 rows
-INSERT INTO log_code_counters ("code_year", "code_week", "counter") VALUES
-  (2026, 49, 2),
-  (2024, 49, 1)
+INSERT INTO log_code_counters ("code_year", "code_month", "code_week", "counter") VALUES
+  (2026, 12, 49, 2),
+  (2024, 12, 49, 1)
 ON CONFLICT DO NOTHING;
 
 -- material_master: 213 rows

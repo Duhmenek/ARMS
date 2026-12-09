@@ -7,7 +7,7 @@ import { PhysicalBorrowModal } from './PhysicalBorrowModal';
 import { RecordPrintModal } from './RecordPrintModal';
 import { LogEntryPrintModal } from '../logbook/LogEntryPrintModal';
 import { StorageLocationSelect } from '../common/StorageLocationSelect';
-import { getMonthWeekRange, MAX_FILES_PER_WEEK } from '../common/utils';
+import { getMonthWeekRange, MAX_FILES_PER_WEEK, getContinuousWeek, getYearMonthWeek } from '../common/utils';
 import {
   Search,
   FolderMinus,
@@ -101,8 +101,8 @@ const formatTimestamp = (value?: string) => {
 const sortByUniqueCode = (a: FileRecord, b: FileRecord) => {
   const codeA = a.archivedLogEntry?.uniqueCode || a.armsRef || '';
   const codeB = b.archivedLogEntry?.uniqueCode || b.armsRef || '';
-  const isCodeA = /^\d{8,9}$/.test(codeA); // Support both legacy 8-digit and new 9-digit codes
-  const isCodeB = /^\d{8,9}$/.test(codeB);
+  const isCodeA = /^\d{11}$/.test(codeA); // Support 11-digit codes (YYMMWWSSSSS)
+  const isCodeB = /^\d{11}$/.test(codeB);
   if (isCodeA && isCodeB) return codeA.localeCompare(codeB, undefined, { numeric: true });
   return (a.fileSequence || 99) - (b.fileSequence || 99) || codeA.localeCompare(codeB, undefined, { numeric: true });
 };

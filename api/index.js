@@ -470,7 +470,7 @@ export default async function handler(req, res) {
         locationId = null;
       }
       try {
-        const uniqueCode = await nextLogUniqueCode();
+        const uniqueCode = await nextLogUniqueCode(input.date);
         const id = uuid();
         if (transactionType === 'Inbound') {
           await run(sb.from('log_entries').insert({
