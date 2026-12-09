@@ -476,23 +476,23 @@ function nextLogUniqueCode(entryDate) {
   }
   
   const parts = logCodeParts(dateObj);
-  const { year, week, prefix, month } = parts;
+  const { year, week, prefix } = parts;
   
-  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_month,code_week,counter)
+  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_week,counter)
     SELECT ?,?,?,?,COALESCE(MAX(cccc),0) FROM (
-      SELECT CAST(substr(unique_code,7,5) AS INTEGER) AS cccc FROM log_entries WHERE substr(unique_code,1,6)=? AND length(unique_code)=11
+      SELECT CAST(substr(unique_code,5,5) AS INTEGER) AS cccc FROM log_entries WHERE substr(unique_code,1,4)=? AND length(unique_code)=9
       UNION ALL
-      SELECT CAST(substr(arms_ref,7,5) AS INTEGER) AS cccc FROM records WHERE substr(arms_ref,1,6)=? AND length(arms_ref)=11
+      SELECT CAST(substr(arms_ref,5,5) AS INTEGER) AS cccc FROM records WHERE substr(arms_ref,1,4)=? AND length(arms_ref)=9
     )`;
-  db.prepare(seed).run(year, month, week, prefix, prefix);
-  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, month, week, prefix, prefix);
+  db.prepare(seed).run(year, week, prefix, prefix);
+  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, week, prefix, prefix);
   
-  const advance = `INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,1)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99999 RETURNING counter`;
-  const result = db.prepare(advance).get(year, month, week);
-  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, month, week);
+  const advance = `INSERT INTO unique_code_counters(code_year,code_week,counter) VALUES(?,?,1)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99999 RETURNING counter`;
+  const result = db.prepare(advance).get(year, week);
+  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, week);
   
-  if (!result || result.counter > 99999) throw new Error('This year-month-week has reached the 99999 log-entry code limit.');
+  if (!result || result.counter > 99999) throw new Error('This year-week has reached the 99999 log-entry code limit.');
   return `${prefix}${String(result.counter).padStart(5,'0')}`;
 }
 function saveRecord(input, user, id = uuid()) {

@@ -55,13 +55,13 @@ export const userView = user => ({ id: user.id, name: user.full_name, email: use
 
 // ---------------------------------------------------------------------------
 // Unique-code series (logCodeParts in server/db.js)
-// New format: YYMMWWSSSSS (year, month 01-12, continuous week W01-W52, 5-digit global sequence)
+// New format: YYWWSSSSS (year, continuous week W01-W52, 5-digit global sequence)
 // ---------------------------------------------------------------------------
 export function logCodeParts(date = new Date()) {
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
   const week = getContinuousWeek(date, year, month);
-  const prefix = `${String(year % 100).padStart(2, '0')}${String(month).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYMMWW format (e.g., "261249")
+  const prefix = `${String(year % 100).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYWW format (e.g., "2650" for year 2026, week 50)
   return { year, month, week, prefix };
 }
 
@@ -87,8 +87,8 @@ export async function nextLogUniqueCode(entryDate) {
     dateObj = new Date();
   }
   
-  const { year, month, week, prefix } = logCodeParts(dateObj);
-  const code = await run(sb.rpc('next_log_unique_code', { p_year: year, p_month: month, p_week: week, p_prefix: prefix }));
+  const { year, week, prefix } = logCodeParts(dateObj);
+  const code = await run(sb.rpc('next_log_unique_code', { p_year: year, p_week: week, p_prefix: null }));
   return code;
 }
 

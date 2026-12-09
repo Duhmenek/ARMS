@@ -28,15 +28,15 @@ function getContinuousWeek(date, monthOverride) {
 // Ensure tables exist
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS unique_code_counters (
-  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  code_year INTEGER NOT NULL, code_week INTEGER NOT NULL,
   counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
-  PRIMARY KEY(code_year, code_month, code_week)
+  PRIMARY KEY(code_year, code_week)
 );
 
 CREATE TABLE IF NOT EXISTS log_code_counters (
-  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  code_year INTEGER NOT NULL, code_week INTEGER NOT NULL,
   counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
-  PRIMARY KEY(code_year, code_month, code_week)
+  PRIMARY KEY(code_year, code_week)
 );
 `);
 
@@ -44,7 +44,7 @@ function logCodeParts(date = new Date()) {
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
   const week = getContinuousWeek(date, month);
-  const prefix = String(year % 100).padStart(2, '0') + String(month).padStart(2, '0') + String(week).padStart(2, '0');
+  const prefix = String(year % 100).padStart(2, '0') + String(week).padStart(2, '0'); // YYWW format (e.g., "2650" for year 2026, week 50)
   return { year, month, week, prefix };
 }
 
@@ -61,37 +61,36 @@ function entryDate(grDate, uniqueCode, createdAt) {
 }
 
 function syncUniqueCodeCounters() {
-  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
-  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
+  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_week,counter) VALUES(?,?,?)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
+  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_week,counter) VALUES(?,?,?)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
   const codes = [
-    // 11-digit format: YYMMWWSSSSS (6 chars prefix + 5-digit sequence = 11 total)
-    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
-    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    // 9-digit format: YYWWSSSSS (4 chars prefix + 5-digit sequence = 9 total)
+    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
   ];
   const maxByPrefix = new Map();
   for (const row of codes) {
-    const prefix = row.code.slice(0, 6); // YYMMWW (6 chars)
-    const series = Number(row.code.slice(6, 11)) || 0; // 5-digit sequence
+    const prefix = row.code.slice(0, 4); // YYWW (4 chars)
+    const series = Number(row.code.slice(4, 9)) || 0; // 5-digit sequence
     const current = maxByPrefix.get(prefix);
     if (!current || series > current.series) {
       maxByPrefix.set(prefix, {
         year: 2000 + Number(prefix.slice(0, 2)),
-        month: Number(prefix.slice(2, 4)),
-        week: Number(prefix.slice(4, 6)),
+        week: Number(prefix.slice(2, 4)),
         series,
       });
     }
   }
   for (const bucket of maxByPrefix.values()) {
-    if (bucket.month < 1 || bucket.month > 12 || bucket.week < 1 || bucket.week > 52 || bucket.series < 0 || bucket.series > 99999) continue;
-    upsert.run(bucket.year, bucket.month, bucket.week, bucket.series);
-    mirror.run(bucket.year, bucket.month, bucket.week, bucket.series);
+    if (bucket.week < 1 || bucket.week > 52 || bucket.series < 0 || bucket.series > 99999) continue;
+    upsert.run(bucket.year, bucket.week, bucket.series);
+    mirror.run(bucket.year, bucket.week, bucket.series);
   }
 }
 
-// Rewrite legacy LOG-YYYYMMDD-XXXX unique codes into sequential YYMMWWSSSSS (11 digits).
+// Rewrite legacy LOG-YYYYMMDD-XXXX unique codes into sequential YYWWSSSSS (9 digits).
 // Safe to run on every startup.
 function migrateLegacyLogUniqueCodes() {
   const legacyLogs = sqlite.prepare(`SELECT id, unique_code, gr_date, created_at FROM log_entries WHERE unique_code LIKE 'LOG-%'`).all();
@@ -116,12 +115,12 @@ function migrateLegacyLogUniqueCodes() {
     if (!nextSeries.has(parts.prefix)) {
       let max = 0;
       for (const code of used) {
-        if (String(code).length === 11 && String(code).startsWith(parts.prefix)) max = Math.max(max, Number(String(code).slice(6, 11)) || 0);
+        if (String(code).length === 9 && String(code).startsWith(parts.prefix)) max = Math.max(max, Number(String(code).slice(4, 9)) || 0);
       }
       nextSeries.set(parts.prefix, max);
     }
     const series = nextSeries.get(parts.prefix) + 1;
-    if (series > 99999) throw new Error('Year-month-week ' + parts.prefix + ' has reached the 99999 log-entry code limit.');
+    if (series > 99999) throw new Error('Year-week ' + parts.prefix + ' has reached the 99999 log-entry code limit.');
     nextSeries.set(parts.prefix, series);
     const code = parts.prefix + String(series).padStart(5, '0');
     used.add(code);

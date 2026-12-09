@@ -375,20 +375,20 @@ sqlite.exec(`UPDATE records SET physical_status='Borrowed',
   physical_borrowed_at=COALESCE((SELECT COALESCE(approved_date,created_at) FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_borrowed_at,updated_at)
   WHERE status='Borrowed' AND physical_status<>'Borrowed'`);
 
-// Sequential YYMMWWSSSSS global counters - continuous 5-digit sequence per year-month-week.
-// Max 99999 files per year-month-week, never resets across weeks.
+// Sequential YYWWSSSSS global counters - continuous 5-digit sequence per year-week.
+// Max 99999 files per year-week, never resets across weeks, months, or years.
 // log_code_counters remains a mirror so either name stays in sync.
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS unique_code_counters (
-  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  code_year INTEGER NOT NULL, code_week INTEGER NOT NULL,
   counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
-  PRIMARY KEY(code_year, code_month, code_week)
+  PRIMARY KEY(code_year, code_week)
 );
 
 CREATE TABLE IF NOT EXISTS log_code_counters (
-  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  code_year INTEGER NOT NULL, code_week INTEGER NOT NULL,
   counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
-  PRIMARY KEY(code_year, code_month, code_week)
+  PRIMARY KEY(code_year, code_week)
 );
 `);
 
@@ -408,18 +408,18 @@ function getContinuousWeek(date, monthOverride) {
 }
 
 export function logCodeParts(date = new Date()) {
-  // Format: YYMMWWSSSSS (year, month 01-12, continuous week 01-52, 5-digit global sequence)
+  // Format: YYWWSSSSS (year, continuous week 01-52, 5-digit global sequence)
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
   const week = getContinuousWeek(date, month);
-  const prefix = `${String(year % 100).padStart(2, '0')}${String(month).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYMMWW format (e.g., "261249")
+  const prefix = `${String(year % 100).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYWW format (e.g., "2650" for year 2026, week 50)
   return { year, month, week, prefix };
 }
 
 /**
  * Generates next unique code for a specific entry date.
  * @param {string|Date} entryDate - The filing/entry date (YYYY-MM-DD, MM/DD/YYYY, or Date object)
- * @returns {Promise<string>} - The generated 11-digit unique code (YYMMWWSSSSS)
+ * @returns {Promise<string>} - The generated 9-digit unique code (YYWWSSSSS)
  */
 export async function nextLogUniqueCode(entryDate) {
   // Parse entryDate string in Asia/Manila timezone
@@ -443,23 +443,23 @@ export async function nextLogUniqueCode(entryDate) {
     dateObj = new Date();
   }
   
-  const { year, month, week, prefix } = logCodeParts(dateObj);
+  const { year, week, prefix } = logCodeParts(dateObj);
   
-  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_month,code_week,counter)
+  const seed = `INSERT OR IGNORE INTO unique_code_counters(code_year,code_week,counter)
     SELECT ?,?,?,COALESCE(MAX(cccc),0) FROM (
-      SELECT CAST(substr(unique_code,7,5) AS INTEGER) AS cccc FROM log_entries WHERE substr(unique_code,1,6)=? AND length(unique_code)=11
+      SELECT CAST(substr(unique_code,5,5) AS INTEGER) AS cccc FROM log_entries WHERE substr(unique_code,1,4)=? AND length(unique_code)=9
       UNION ALL
-      SELECT CAST(substr(arms_ref,7,5) AS INTEGER) AS cccc FROM records WHERE substr(arms_ref,1,6)=? AND length(arms_ref)=11
+      SELECT CAST(substr(arms_ref,5,5) AS INTEGER) AS cccc FROM records WHERE substr(arms_ref,1,4)=? AND length(arms_ref)=9
     )`;
-  db.prepare(seed).run(year, month, week, prefix, prefix);
-  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, month, week, prefix, prefix);
+  db.prepare(seed).run(year, week, prefix, prefix);
+  db.prepare(seed.replaceAll('unique_code_counters', 'log_code_counters')).run(year, week, prefix, prefix);
   
-  const advance = `INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,1)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99999 RETURNING counter`;
-  const result = db.prepare(advance).get(year, month, week);
-  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, month, week);
+  const advance = `INSERT INTO unique_code_counters(code_year,code_week,counter) VALUES(?,?,1)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=counter+1 WHERE counter<99999 RETURNING counter`;
+  const result = db.prepare(advance).get(year, week);
+  db.prepare(advance.replaceAll('unique_code_counters', 'log_code_counters')).get(year, week);
   
-  if (!result || result.counter > 99999) throw new Error('This year-month-week has reached the 99999 log-entry code limit.');
+  if (!result || result.counter > 99999) throw new Error('This year-week has reached the 99999 log-entry code limit.');
   return `${prefix}${String(result.counter).padStart(5,'0')}`;
 }
 

@@ -101,8 +101,8 @@ const formatTimestamp = (value?: string) => {
 const sortByUniqueCode = (a: FileRecord, b: FileRecord) => {
   const codeA = a.archivedLogEntry?.uniqueCode || a.armsRef || '';
   const codeB = b.archivedLogEntry?.uniqueCode || b.armsRef || '';
-  const isCodeA = /^\d{11}$/.test(codeA); // Support 11-digit codes (YYMMWWSSSSS)
-  const isCodeB = /^\d{11}$/.test(codeB);
+  const isCodeA = /^\d{9}$/.test(codeA); // Support 9-digit codes (YYWWSSSSS)
+  const isCodeB = /^\d{9}$/.test(codeB);
   if (isCodeA && isCodeB) return codeA.localeCompare(codeB, undefined, { numeric: true });
   return (a.fileSequence || 99) - (b.fileSequence || 99) || codeA.localeCompare(codeB, undefined, { numeric: true });
 };
@@ -1159,7 +1159,7 @@ export const FindFileView: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Search Unique Code (YYMMWWNN), ARMS Ref, BIN, PO, or Borrower"
+                placeholder="Search Unique Code (YYWWSSSSS), ARMS Ref, BIN, PO, or Borrower"
                 className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
               />
             </div>
