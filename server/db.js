@@ -361,29 +361,30 @@ sqlite.exec(`UPDATE records SET physical_status='Borrowed',
   physical_borrowed_at=COALESCE((SELECT COALESCE(approved_date,created_at) FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_borrowed_at,updated_at)
   WHERE status='Borrowed' AND physical_status<>'Borrowed'`);
 
-// Sequential YYMMWWNN counters per (year, month, week), capped at 99 files/week.
+// Sequential YYWWSSSSS global counters - continuous 5-digit sequence per year-week.
+// Max 99999 files per year-week, never resets across weeks.
 // log_code_counters remains a mirror so either name stays in sync.
 sqlite.exec(`
 CREATE TABLE IF NOT EXISTS unique_code_counters (
-  code_year INTEGER NOT NULL, code_month INTEGER NOT NULL, code_week INTEGER NOT NULL,
-  counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99),
-  PRIMARY KEY(code_year, code_month, code_week)
+  code_year INTEGER NOT NULL, code_week INTEGER NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0 CHECK(counter BETWEEN 0 AND 99999),
+  PRIMARY KEY(code_year, code_week)
 );
 `);
 
 export function logCodeParts(date = new Date()) {
-  // ISO week number (W01-W53) for the given date; prefix is month-scoped YYMMWW
-  // matching the 8-digit codes already stored in log_entries / records.
+  // Continuous calendar week: W01-W52, January 1 = W01, never resets within year.
+  // Format: YYWWSSSSS (year, week, 5-digit global sequence)
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
-  const utcDate = new Date(Date.UTC(year, month - 1, date.getDate()));
-  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - (utcDate.getUTCDay() || 7));
-  const weekYearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
-  const week = Math.ceil((((utcDate.getTime() - weekYearStart.getTime()) / 86400000) + 1) / 7);
-  const yy = String(year % 100).padStart(2, '0');
-  const mm = String(month).padStart(2, '0');
-  const ww = String(week).padStart(2, '0');
-  const prefix = `${yy}${mm}${ww}`; // YYMMWW format (e.g., "261249" for Dec 2026 week 49)
+  // Use continuous calendar week: January 1 = W01, max W52
+  const dayOfYear = () => {
+    const utcDate = new Date(Date.UTC(year, 0, 1));
+    const daysFromJan1 = Math.floor((date.getTime() - utcDate.getTime()) / 86400000);
+    return daysFromJan1 + 1; // 1-indexed day of year
+  };
+  const week = Math.floor((dayOfYear() - 1) / 7) + 1; // W01-W52
+  const prefix = `${String(year % 100).padStart(2, '0')}${String(week).padStart(2, '0')}`; // YYWW format (e.g., "2649")
   return { year, month, week, prefix };
 }
 
@@ -400,35 +401,36 @@ function entryDate(grDate, uniqueCode, createdAt) {
 }
 
 function syncUniqueCodeCounters() {
-  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
-  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_month,code_week,counter) VALUES(?,?,?,?)
-    ON CONFLICT(code_year,code_month,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
+  const upsert = sqlite.prepare(`INSERT INTO unique_code_counters(code_year,code_week,counter) VALUES(?,?,?)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(unique_code_counters.counter, excluded.counter)`);
+  const mirror = sqlite.prepare(`INSERT INTO log_code_counters(code_year,code_week,counter) VALUES(?,?,?)
+    ON CONFLICT(code_year,code_week) DO UPDATE SET counter=MAX(log_code_counters.counter, excluded.counter)`);
   const codes = [
-    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
-    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    // 9-digit format: YYWWSSSSS (8 chars prefix + 5-digit sequence = 9 total, but we look for 9-digit codes)
+    ...sqlite.prepare(`SELECT unique_code AS code FROM log_entries WHERE unique_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
+    ...sqlite.prepare(`SELECT arms_ref AS code FROM records WHERE arms_ref GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'`).all(),
   ];
   const maxByPrefix = new Map();
   for (const row of codes) {
-    const prefix = row.code.slice(0, 6); // YYMMWW (6 chars)
-    const series = Number(row.code.slice(6, 8)) || 0; // 2-digit series
+    const prefix = row.code.slice(0, 4); // YYWW (4 chars)
+    const series = Number(row.code.slice(4, 9)) || 0; // 5-digit sequence
     const current = maxByPrefix.get(prefix);
     if (!current || series > current.series) {
       maxByPrefix.set(prefix, {
         year: 2000 + Number(prefix.slice(0, 2)),
-        month: Number(prefix.slice(2, 4)),
-        week: Number(prefix.slice(4, 6)),
+        week: Number(prefix.slice(2, 4)),
         series,
       });
     }
   }
   for (const bucket of maxByPrefix.values()) {
-    upsert.run(bucket.year, bucket.month, bucket.week, bucket.series);
-    mirror.run(bucket.year, bucket.month, bucket.week, bucket.series);
+    upsert.run(bucket.year, bucket.week, bucket.series);
+    mirror.run(bucket.year, bucket.week, bucket.series);
   }
 }
 
-// Rewrite legacy LOG-YYYYMMDD-XXXX unique codes into sequential YYMMWWNN codes (8 digits). Safe to run on every startup.
+// Rewrite legacy LOG-YYYYMMDD-XXXX unique codes into sequential YYWWSSSSS (9 digits).
+// Also migrates 8-digit YYMMWWNN codes to 9-digit YYWWSSSSS. Safe to run on every startup.
 function migrateLegacyLogUniqueCodes() {
   const legacyLogs = sqlite.prepare(`SELECT id, unique_code, gr_date, created_at FROM log_entries WHERE unique_code LIKE 'LOG-%'`).all();
   const legacyRecords = sqlite.prepare(`SELECT id, arms_ref AS unique_code, gr_date, created_at FROM records
@@ -452,14 +454,29 @@ function migrateLegacyLogUniqueCodes() {
     if (!nextSeries.has(parts.prefix)) {
       let max = 0;
       for (const code of used) {
-        if (String(code).length === 8 && String(code).startsWith(parts.prefix)) max = Math.max(max, Number(String(code).slice(6, 8)) || 0);
+        // Handle both 9-digit (YYWWSSSSS) and legacy 8-digit (YYMMWWNN) codes
+        if (String(code).length === 9 && String(code).startsWith(parts.prefix)) max = Math.max(max, Number(String(code).slice(4, 9)) || 0);
+        // Also check legacy 8-digit codes by extracting their year-week
+        if (String(code).length === 8) {
+          const legacyYear = Number(String(code).slice(0, 2)) + 2000;
+          const legacyMonth = Number(String(code).slice(2, 4));
+          // Compute week for this legacy month
+          const legacyDay = 1;
+          const legacyDate = new Date(Date.UTC(legacyYear, legacyMonth - 1, legacyDay));
+          const legacyDays = Math.floor((legacyDate.getTime() - new Date(Date.UTC(legacyYear, 0, 1)).getTime()) / 86400000) + 1;
+          const legacyWeek = Math.floor((legacyDays - 1) / 7) + 1;
+          const legacyPrefix = `${String(legacyYear % 100).padStart(2, '0')}${String(legacyWeek).padStart(2, '0')}`;
+          if (legacyPrefix === parts.prefix) {
+            max = Math.max(max, Number(String(code).slice(6, 8)) || 0);
+          }
+        }
       }
       nextSeries.set(parts.prefix, max);
     }
     const series = nextSeries.get(parts.prefix) + 1;
-    if (series > 99) throw new Error(`YYMMWW ${parts.prefix} has reached the 99 file code limit.`);
+    if (series > 99999) throw new Error(`Year-week ${parts.prefix} has reached the 99999 file code limit.`);
     nextSeries.set(parts.prefix, series);
-    const code = `${parts.prefix}${String(series).padStart(2, '0')}`;
+    const code = `${parts.prefix}${String(series).padStart(5, '0')}`;
     used.add(code);
     return code;
   };

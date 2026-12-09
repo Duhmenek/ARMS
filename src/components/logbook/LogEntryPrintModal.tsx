@@ -484,11 +484,6 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
       <header className='flex items-stretch border-b-2 border-slate-900'>
         <div className='flex w-1/2 flex-col'>
           <div className='flex items-center gap-2 px-2 pt-1.5 pb-1'>
-            <svg viewBox='0 0 48 48' className='h-7 w-7 shrink-0' aria-hidden='true'>
-              <polygon points='24,2 44,12 44,36 24,46 4,36 4,12' fill='none' stroke='#0f172a' strokeWidth='3.5' />
-              <polygon points='24,11 33,35 27.5,35 24,25.5 20.5,35 15,35' fill='#0f172a' />
-              <rect x='18' y='27.5' width='12' height='3' fill='#0f172a' />
-            </svg>
             <div className='leading-none'>
               <div className='text-[13px] font-black tracking-wide text-slate-900'>ADSIA</div>
               <div className='mt-0.5 text-[7.5px] font-bold tracking-[0.08em] text-slate-900'>LOGISTICS, INC.</div>
@@ -776,11 +771,6 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
         {/* ── LETTERHEAD ─────────────────────────────────────────────────── */}
         <header className='flex items-stretch border-b-2 border-slate-900'>
           <div className='flex w-1/2 items-center gap-2 px-2 py-1.5'>
-            <svg viewBox='0 0 48 48' className='h-8 w-8 shrink-0' aria-hidden='true'>
-              <polygon points='24,2 44,12 44,36 24,46 4,36 4,12' fill='none' stroke='#1e40af' strokeWidth='3.5' />
-              <polygon points='24,11 33,35 27.5,35 24,25.5 20.5,35 15,35' fill='#1e40af' />
-              <rect x='18' y='27.5' width='12' height='3' fill='#1e40af' />
-            </svg>
             <div className='leading-none'>
               <div className='text-[15px] font-black tracking-wide' style={{ color: ATR_BLUE }}>ADSIA</div>
               <div className='mt-0.5 text-[8.5px] font-bold tracking-[0.08em]' style={{ color: ATR_BLUE }}>LOGISTICS, INC.</div>

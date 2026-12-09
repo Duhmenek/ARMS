@@ -43,15 +43,19 @@ export const userView = user => ({ id: user.id, name: user.full_name, email: use
 
 // ---------------------------------------------------------------------------
 // Unique-code series (logCodeParts in server/db.js)
+// New format: YYWWSSSSS (year, continuous week W01-W52, 5-digit global sequence)
 // ---------------------------------------------------------------------------
 export function logCodeParts(date = new Date()) {
   const year = date.getFullYear();
   const month = date.getMonth() + 1;
-  const utcDate = new Date(Date.UTC(year, month - 1, date.getDate()));
-  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - (utcDate.getUTCDay() || 7));
-  const weekYearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
-  const week = Math.ceil((((utcDate.getTime() - weekYearStart.getTime()) / 86400000) + 1) / 7);
-  const prefix = `${String(year % 100).padStart(2, '0')}${String(month).padStart(2, '0')}${String(week).padStart(2, '0')}`;
+  // Use continuous calendar week: January 1 = W01, never resets within year, max W52
+  const dayOfYear = () => {
+    const utcDate = new Date(Date.UTC(year, 0, 1));
+    const daysFromJan1 = Math.floor((date.getTime() - utcDate.getTime()) / 86400000);
+    return daysFromJan1 + 1; // 1-indexed day of year
+  };
+  const week = Math.floor((dayOfYear() - 1) / 7) + 1; // W01-W52
+  const prefix = `${String(year % 100).padStart(2, '0')}${String(week).padStart(2, '0')}`;
   return { year, month, week, prefix };
 }
 
