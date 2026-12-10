@@ -3,11 +3,9 @@ import { useApp } from '../../context/AppContext';
 import { DashboardDrillDownModal } from './DashboardDrillDownModal';
 import {
   FileText,
-  Clock,
   FolderMinus,
   Users,
   TrendingUp,
-  TrendingDown,
   ArrowUpRight,
   CheckCircle2,
   AlertCircle,
@@ -25,7 +23,7 @@ import {
 export const DashboardView: React.FC = () => {
   const { kpiMetrics, activities, activeUsers, files, borrowRequests, setActiveTab, currentUser } = useApp();
   const [drillDownOpen, setDrillDownOpen] = useState(false);
-  const [drillDownCategory, setDrillDownCategory] = useState<'archived' | 'pendingForLog' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers'>('archived');
+  const [drillDownCategory, setDrillDownCategory] = useState<'archived' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers'>('archived');
 
   const openDrillDown = (category: typeof drillDownCategory) => {
     setDrillDownCategory(category);
@@ -74,8 +72,8 @@ export const DashboardView: React.FC = () => {
   return (
     <>
       <div className="space-y-6 pb-10">
-      {/* 1. Top 6 KPI Summary Cards - Responsive Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
+      {/* 1. Top 5 KPI Summary Cards - Responsive Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 sm:gap-5">
         {/* KPI 1: Archived */}
         <button
           onClick={() => openDrillDown('archived')}
@@ -110,41 +108,7 @@ export const DashboardView: React.FC = () => {
           </div>
         </button>
 
-        {/* KPI 2: Pending for Log */}
-        <button
-          onClick={() => openDrillDown('pendingForLog')}
-          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-amber-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent group"
-          aria-label={`View ${kpiMetrics.pendingForLog} items pending for log`}
-        >
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
-                PENDING FOR LOG
-              </div>
-              <div className="text-3xl font-heading font-black tracking-tight text-slate-900 mt-1">
-                {kpiMetrics.pendingForLog}
-              </div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                Requires organization
-              </div>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
-              <Clock className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-emerald-700 bg-emerald-50">
-              <TrendingDown className="w-3.5 h-3.5 mr-1" />
-              {kpiMetrics.pendingForLogDelta}
-            </span>
-            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-amber-600 transition-colors">
-              <span className="text-[11px]">View items</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </span>
-          </div>
-        </button>
-
-        {/* KPI 3: Pending for Posting */}
+        {/* KPI 2: Pending for Posting */}
         <button
           onClick={() => openDrillDown('pendingForPosting')}
           className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-blue-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent group"
@@ -178,7 +142,7 @@ export const DashboardView: React.FC = () => {
           </div>
         </button>
 
-        {/* KPI 4: Pending for Archive */}
+        {/* KPI 3: Pending for Archive */}
         <button
           onClick={() => openDrillDown('pendingForArchive')}
           className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-purple-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent group"
@@ -212,7 +176,7 @@ export const DashboardView: React.FC = () => {
           </div>
         </button>
 
-        {/* KPI 5: Borrowed */}
+        {/* KPI 4: Borrowed */}
         <button
           onClick={() => openDrillDown('borrowed')}
           className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-rose-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-transparent group"
@@ -246,7 +210,7 @@ export const DashboardView: React.FC = () => {
           </div>
         </button>
 
-        {/* KPI 6: Active Local Sessions */}
+        {/* KPI 5: Active Local Sessions */}
         <button
           onClick={() => openDrillDown('activeUsers')}
           className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-[#A8E0A8] transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1B8A2F] focus:border-transparent group"

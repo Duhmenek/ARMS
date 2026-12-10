@@ -1,9 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { FileRecord, BorrowRequest, LogEntry, ActiveUserPresence, User } from '../../types';
-import { Search, X, Eye, Printer, Edit2, FolderOpen, Clock, Truck, FileText, Users, ArrowLeft } from 'lucide-react';
+import { Search, X, Eye, Printer, Edit2, FolderOpen, Truck, FileText, Users, ArrowLeft } from 'lucide-react';
 
-type DrillDownCategory = 'archived' | 'pendingForLog' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers';
+type DrillDownCategory = 'archived' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers';
 
 interface DashboardDrillDownModalProps {
   isOpen: boolean;
@@ -24,13 +24,6 @@ const categoryConfig: Record<DrillDownCategory, {
     icon: <FileText className="w-5 h-5" />,
     color: 'text-emerald-700',
     bgColor: 'bg-emerald-50 border-emerald-100'
-  },
-  pendingForLog: { 
-    title: 'Pending for Log', 
-    subtitle: 'Intake items requiring organization and logging', 
-    icon: <Clock className="w-5 h-5" />,
-    color: 'text-amber-700',
-    bgColor: 'bg-amber-50 border-amber-100'
   },
   pendingForPosting: { 
     title: 'Pending for Posting', 
@@ -118,71 +111,6 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
           );
         }
         return data;
-      }
-      case 'pendingForLog': {
-        // KPI: dailyLogs[0]?.inbound + outbound + scrap + inventory
-        // Show unlogged intake items from daily logs (latest log only)
-        const latestLog = dailyLogs[0];
-        if (!latestLog) return [];
-        
-        // Create virtual items from daily log counts - matching KPI aggregation
-        const items: any[] = [];
-        if (latestLog.inbound > 0) {
-          for (let i = 0; i < latestLog.inbound; i++) {
-            items.push({ 
-              id: `inbound-${latestLog.date}-${i}`, 
-              type: 'Inbound', 
-              date: latestLog.date, 
-              count: latestLog.inbound,
-              status: 'Pending Log',
-              description: `Inbound intake - ${latestLog.inbound} item(s) pending`
-            });
-          }
-        }
-        if (latestLog.outbound > 0) {
-          for (let i = 0; i < latestLog.outbound; i++) {
-            items.push({ 
-              id: `outbound-${latestLog.date}-${i}`, 
-              type: 'Outbound', 
-              date: latestLog.date, 
-              count: latestLog.outbound,
-              status: 'Pending Log',
-              description: `Outbound intake - ${latestLog.outbound} item(s) pending`
-            });
-          }
-        }
-        if (latestLog.scrap > 0) {
-          for (let i = 0; i < latestLog.scrap; i++) {
-            items.push({ 
-              id: `scrap-${latestLog.date}-${i}`, 
-              type: 'Scrap', 
-              date: latestLog.date, 
-              count: latestLog.scrap,
-              status: 'Pending Log',
-              description: `Scrap management - ${latestLog.scrap} item(s) pending`
-            });
-          }
-        }
-        if (latestLog.inventory > 0) {
-          for (let i = 0; i < latestLog.inventory; i++) {
-            items.push({ 
-              id: `inventory-${latestLog.date}-${i}`, 
-              type: 'Inventory', 
-              date: latestLog.date, 
-              count: latestLog.inventory,
-              status: 'Pending Log',
-              description: `Inventory count - ${latestLog.inventory} item(s) pending`
-            });
-          }
-        }
-        if (query) {
-          return items.filter(item => 
-            item.type.toLowerCase().includes(query) ||
-            item.date.includes(query) ||
-            item.description.toLowerCase().includes(query)
-          );
-        }
-        return items;
       }
       case 'pendingForPosting': {
         // KPI: logEntries.filter(entry => entry.status === 'Pre-Print').length
@@ -316,32 +244,6 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             <Printer className="w-4 h-4" />
           </button>
         </div>
-      </td>
-    </tr>
-  );
-
-  const renderPendingForLogRow = (item: any) => (
-    <tr className="hover:bg-slate-50 transition-colors">
-      <td className="px-4 py-3 text-sm font-mono text-slate-700">{item.id}</td>
-      <td className="px-4 py-3 text-sm text-slate-600">
-        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-          item.type === 'Inbound' ? 'bg-emerald-100 text-emerald-700' : 
-          item.type === 'Outbound' ? 'bg-blue-100 text-blue-700' :
-          item.type === 'Scrap' ? 'bg-amber-100 text-amber-700' : 'bg-purple-100 text-purple-700'
-        }`}>
-          {item.type}
-        </span>
-      </td>
-      <td className="px-4 py-3 text-sm text-slate-900">{item.description}</td>
-      <td className="px-4 py-3 text-sm text-slate-500">{item.date}</td>
-      <td className="px-4 py-3 text-sm text-slate-500">{item.count} item(s)</td>
-      <td className="px-4 py-3 text-sm">
-        <button 
-          onClick={() => { setActiveTab('logbook'); onClose(); }}
-          className="text-emerald-600 hover:text-emerald-800 font-medium text-sm px-3 py-1.5 rounded bg-emerald-50 hover:bg-emerald-100 transition-colors"
-        >
-          Log Entry
-        </button>
       </td>
     </tr>
   );
@@ -491,8 +393,6 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
     switch (activeCategory) {
       case 'archived':
         return filteredData.map((file: FileRecord) => renderArchivedRow(file));
-      case 'pendingForLog':
-        return filteredData.map((item: any) => renderPendingForLogRow(item));
       case 'pendingForPosting':
         return filteredData.map((entry: LogEntry) => renderPendingForPostingRow(entry));
       case 'pendingForArchive':
@@ -515,17 +415,6 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Assigned BIN</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Date</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Actions</th>
-          </>
-        );
-      case 'pendingForLog':
-        return (
-          <>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">ID</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Type</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Description</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Date</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Count</th>
-            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Action</th>
           </>
         );
       case 'pendingForPosting':
