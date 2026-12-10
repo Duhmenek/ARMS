@@ -14,9 +14,15 @@ import {
   recordSelect, hydrateRecords, recordView,
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
   formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId,
+  applyNoStoreHeaders,
 } from './_lib/core.js';
 
+// Every /api/* response — including errors and 404s — is explicitly marked
+// uncacheable so Vercel's CDN and the browser can never serve a stale or
+// empty cached GET snapshot (e.g. a cold-start snapshot of /api/log-entries
+// taken before Supabase answered). Supabase stays the single source of truth.
 const json = (res, status, payload) => {
+  applyNoStoreHeaders(res);
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
@@ -265,6 +271,52 @@ export default async function handler(req, res) {
         activeUsers,
         storageLocations,
       });
+    }
+
+    // === Private: individual list endpoints (Live Sync polls) ===
+    // The frontend polls each list independently; they previously 404'd, which
+    // forced the UI to live off the localStorage cache and made freshly saved
+    // rows "disappear" until a full bootstrap. Every handler goes through
+    // run(): a transient Supabase failure THROWS and is returned as an HTTP
+    // 500 by the outer handler — never as a silent empty array that would
+    // wipe the client's visible list.
+    if (method === 'GET' && parts[0] === 'private' && parts[1] === 'records' && parts.length === 2) {
+      const rows = await run(sb.from('records').select(recordSelect).order('created_at', { ascending: false }));
+      return json(res, 200, await hydrateRecords(rows));
+    }
+    if (method === 'GET' && parts[0] === 'private' && parts[1] === 'log-entries' && parts.length === 2) {
+      const rows = await run(sb.from('log_entries').select('*, users(full_name)').order('created_at', { ascending: false }));
+      return json(res, 200, rows.map(mapLogEntry));
+    }
+    if (method === 'GET' && parts[0] === 'private' && parts[1] === 'notifications' && parts.length === 2) {
+      const rows = await run(sb.from('notifications').select('*').order('created_at', { ascending: false }));
+      return json(res, 200, rows.map(mapNotification));
+    }
+    if (method === 'GET' && parts[0] === 'private' && parts[1] === 'borrow-requests' && parts.length === 2) {
+      const rows = await run(sb.from('borrow_requests').select('*').order('created_at', { ascending: false }));
+      return json(res, 200, rows.map(mapRequest));
+    }
+    if (method === 'GET' && parts[0] === 'private' && parts[1] === 'activities' && parts.length === 2) {
+      const rows = await run(sb.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(100));
+      return json(res, 200, rows.map(mapActivity));
+    }
+    if (method === 'GET' && parts[0] === 'private' && parts[1] === 'active-users' && parts.length === 2) {
+      const sessions = await run(sb.from('sessions').select('last_seen_at,expires_at,users(id,full_name,email,role)'));
+      const cutoff = Date.now() - 120000;
+      const seen = new Set();
+      const activeUsers = [];
+      for (const s of sessions) {
+        if (!s.users || seen.has(s.users.id)) continue;
+        if (new Date(s.expires_at) <= new Date()) continue;
+        if (parseTs(s.last_seen_at).getTime() < cutoff) continue;
+        seen.add(s.users.id);
+        activeUsers.push({ userId: s.users.id, name: s.users.full_name, email: s.users.email, role: s.users.role, onlineAt: s.last_seen_at });
+      }
+      return json(res, 200, activeUsers);
+    }
+    if (method === 'GET' && parts[0] === 'private' && parts[1] === 'log-counts' && parts.length === 2) {
+      const rows = await run(sb.from('log_counts').select('*').order('created_at', { ascending: false }));
+      return json(res, 200, rows.map(r => ({ id: r.id, date: r.date, inbound: r.inbound, outbound: r.outbound, scrap: r.scrap, inventory: r.inventory, rhTemp: r.rh_temp, rackInspections: r.rack_inspections, mhePreOps: r.mhe_pre_ops, submittedBy: r.submitted_by, submittedAt: r.created_at })));
     }
 
     // === Private: heartbeat ===

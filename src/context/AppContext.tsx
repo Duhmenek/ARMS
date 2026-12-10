@@ -150,18 +150,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [files, setFiles] = useState<FileRecord[]>([]);
-  const [borrowRequests, setBorrowRequests] = useState<BorrowRequest[]>([]);
-  const [storageLocations, setStorageLocations] = useState<StorageLocationOption[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [dailyLogs, setDailyLogs] = useState<DailyLogCount[]>([]);
-  const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
-  const [activities, setActivities] = useState<ActivityItem[]>([]);
-  const [activeUsers, setActiveUsers] = useState<ActiveUserPresence[]>([]);
+  // Stale-while-revalidate: lists hydrate instantly from the last cached
+  // snapshot (30s TTL enforced in readCachedData) while /session revalidates.
+  // Without this, every cold start renders empty lists until the first fetch.
+  const [initialCache] = useState(() => readCachedData());
+  const [files, setFiles] = useState<FileRecord[]>(initialCache?.records ?? []);
+  const [borrowRequests, setBorrowRequests] = useState<BorrowRequest[]>(initialCache?.requests ?? []);
+  const [storageLocations, setStorageLocations] = useState<StorageLocationOption[]>(initialCache?.storageLocations ?? []);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(initialCache?.notifications ?? []);
+  const [dailyLogs, setDailyLogs] = useState<DailyLogCount[]>(initialCache?.dailyLogs ?? []);
+  const [logEntries, setLogEntries] = useState<LogEntry[]>(initialCache?.logEntries ?? []);
+  const [activities, setActivities] = useState<ActivityItem[]>(initialCache?.activities ?? []);
+  const [activeUsers, setActiveUsers] = useState<ActiveUserPresence[]>(initialCache?.activeUsers ?? []);
   const visibleStateRef = useRef(true); // Controls whether UI updates apply (paused when tab hidden)
   // Flips true after the first applyData(), so the cache-sync effect below can
   // never clobber a valid localStorage cache with empty initial state arrays.
   const hydratedRef = useRef(false);
+  // Monotonic request counter for data fetches and mutations. Every refreshData()
+  // captures the counter at start; if a newer fetch or a mutation has begun by
+  // the time an older poll resolves, that stale snapshot is discarded instead of
+  // overwriting newer state — the root cause of entries "flickering" out of the
+  // list right after a save.
+  const fetchVersionRef = useRef(0);
+  if (initialCache) hydratedRef.current = true;
 
   const clearAuthError = () => setAuthError(null);
   const showToast = (message: string) => {
@@ -169,25 +180,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.setTimeout(() => setToastMessage(null), 4000);
   };
 
+  // A payload list is only trusted when it is a real array; and an empty array
+  // never wipes a non-empty list. This guards against a stale or empty cached
+  // GET snapshot (e.g. a Vercel cold-start snapshot of /api/log-entries taken
+  // before Supabase answered) from making live entries disappear. `logout`
+  // clears state directly via setState, so this guard never blocks sign-out.
+  const safeList = <T,>(next: unknown, current: T[]): T[] => {
+    if (!Array.isArray(next)) return current;
+    if (next.length === 0 && current.length > 0) return current;
+    return next as T[];
+  };
+
   // Apply cached data immediately without blocking
   const applyData = (data: LocalData, useCache = false) => {
     if (!visibleStateRef.current) return; // Skip state updates when tab hidden
-    setCurrentUser(data.user);
-    setFiles(data.records || []);
-    setBorrowRequests(data.requests || []);
-    if (data.storageLocations) setStorageLocations(data.storageLocations);
-    setNotifications(data.notifications || []);
-    setDailyLogs(data.dailyLogs || []);
-    setLogEntries(data.logEntries || []);
-    setActivities(data.activities || []);
-    setActiveUsers(data.activeUsers || []);
+    // Resolve every list against the current in-scope state BEFORE applying so
+    // the exact snapshot that reaches the UI is also the one written to the
+    // localStorage cache — they can never diverge.
+    const snapshot: LocalData = {
+      user: data.user,
+      records: safeList(data.records, files),
+      requests: safeList(data.requests, borrowRequests),
+      notifications: safeList(data.notifications, notifications),
+      dailyLogs: safeList(data.dailyLogs, dailyLogs),
+      logEntries: safeList(data.logEntries, logEntries),
+      activities: safeList(data.activities, activities),
+      activeUsers: safeList(data.activeUsers, activeUsers),
+      storageLocations: data.storageLocations ?? storageLocations,
+    };
+    setCurrentUser(snapshot.user);
+    setFiles(snapshot.records);
+    setBorrowRequests(snapshot.requests);
+    setStorageLocations(snapshot.storageLocations ?? []);
+    setNotifications(snapshot.notifications);
+    setDailyLogs(snapshot.dailyLogs);
+    setLogEntries(snapshot.logEntries);
+    setActivities(snapshot.activities);
+    setActiveUsers(snapshot.activeUsers);
     hydratedRef.current = true;
     // Cache in localStorage for instant page load
-    if (useCache) writeCachedData(data);
+    if (useCache) writeCachedData(snapshot);
   };
 
   // Parallel fetch of all app data - faster initial load
   const refreshData = useCallback(async (useCache = false) => {
+    const requestId = ++fetchVersionRef.current;
     try {
       const [
         records,
@@ -218,6 +255,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const activitiesDataFinal = activitiesData.status === 'fulfilled' ? activitiesData.value : activities;
       const activeUsersDataFinal = activeUsersData.status === 'fulfilled' ? activeUsersData.value : activeUsers;
       const storageLocsFinal = storageLocs.status === 'fulfilled' ? storageLocs.value : storageLocations;
+
+      // A newer fetch or a mutation started while this poll was in flight:
+      // discard the entire stale snapshot instead of overwriting newer state
+      // (a rejected-snapshot fallback would resurrect pre-save closures).
+      if (requestId !== fetchVersionRef.current) return;
 
       const data: LocalData = {
         user: currentUser,
@@ -344,6 +386,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       await api('/logout', json('POST'));
     } finally {
+      fetchVersionRef.current += 1; // discard any in-flight poll from this session
       writeCachedUser(null);
       setCurrentUser(null);
       setAuthChecking(false);
@@ -374,9 +417,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Optimistic update
     setFiles((prev) => [optimisticRecord, ...prev]);
+    fetchVersionRef.current += 1; // invalidate in-flight polls
 
     try {
       const record = await api<FileRecord>('/private/records', json('POST', data));
+      // THE vanish fix: swap the optimistic temp row for the saved record in
+      // the same tick the POST resolves. Previously the temp row was left in
+      // place and the real record never merged, so the new entry flashed out
+      // of the list until the next poll restored it.
+      setFiles((prev) => {
+        const withoutTemp = prev.filter((r) => r.id !== tempId);
+        return withoutTemp.some((r) => r.id === record.id) ? withoutTemp : [record, ...withoutTemp];
+      });
       showToast(`Record ${record.armsRef} published successfully`);
       return record;
     } catch (error) {
@@ -392,18 +444,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const updated = { ...existing, ...updates };
     setFiles((prev) => prev.map((f) => (f.id === id ? updated : f)));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
 
-    await api(`/private/records/${encodeURIComponent(id)}`, json('PUT', updates));
+    // Adopt the server-saved record so server-generated fields (BIN slot,
+    // counters, timestamps) can never drift from database truth.
+    const saved = await api<FileRecord>(`/private/records/${encodeURIComponent(id)}`, json('PUT', updates));
+    if (saved && typeof saved === 'object' && saved.id) {
+      setFiles((prev) => prev.map((f) => (f.id === id ? saved : f)));
+    }
   };
 
   const deleteFileRecord = async (id: string) => {
     setFiles((prev) => prev.filter((f) => f.id !== id));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await api(`/private/records/${encodeURIComponent(id)}`, json('DELETE'));
   };
 
   const returnBorrowedFile = async (armsRef: string) => {
     setFiles((prev) => prev.filter((f) => f.armsRef !== armsRef));
     setBorrowRequests((prev) => prev.filter((r) => r.armsRef !== armsRef));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await api(`/private/records/${encodeURIComponent(armsRef)}/return`, json('POST'));
     showToast(`File ${armsRef} checked in`);
   };
@@ -422,7 +482,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : f
       )
     );
-    await api(`/private/records/${encodeURIComponent(id)}/physical-borrow`, json('POST', { staffName, notes, borrowedAt }));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
+    const saved = await api<FileRecord>(`/private/records/${encodeURIComponent(id)}/physical-borrow`, json('POST', { staffName, notes, borrowedAt }));
+    if (saved && typeof saved === 'object' && saved.id) {
+      setFiles((prev) => prev.map((f) => (f.id === id ? saved : f)));
+    }
     showToast('File marked as borrowed & BIN slot locked');
   };
 
@@ -434,13 +498,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : f
       )
     );
-    await api(`/private/records/${encodeURIComponent(id)}/physical-return`, json('POST'));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
+    const saved = await api<FileRecord>(`/private/records/${encodeURIComponent(id)}/physical-return`, json('POST'));
+    if (saved && typeof saved === 'object' && saved.id) {
+      setFiles((prev) => prev.map((f) => (f.id === id ? saved : f)));
+    }
     showToast('File marked as returned to its original BIN slot');
   };
 
   // Optimistic log entry operations
   const deleteLogEntry = async (id: string) => {
     setLogEntries((prev) => prev.filter((e) => e.id !== id));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await api(`/private/log-entries/${encodeURIComponent(id)}`, json('DELETE'));
     showToast('Log entry deleted');
   };
@@ -448,7 +517,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addDailyLog = async (data: Omit<DailyLogCount, 'id' | 'submittedAt'>) => {
     const newLog = { id: `temp-${Date.now()}`, ...data, submittedAt: new Date().toISOString() } as DailyLogCount;
     setDailyLogs((prev) => [newLog, ...prev]);
-    await api('/private/log-counts', json('POST', data));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
+    const saved = await api<{ id: string }>('/private/log-counts', json('POST', data));
+    // Swap the temp id for the real database id so later edits/deletes target it.
+    if (saved?.id) {
+      setDailyLogs((prev) => prev.map((l) => (l.id === newLog.id ? { ...newLog, id: saved.id } : l)));
+    }
     showToast(`Shift log counts recorded for ${data.date}`);
   };
 
@@ -466,9 +540,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } as unknown as LogEntry;
 
     setLogEntries((prev) => [optimisticEntry as LogEntry, ...prev]);
+    fetchVersionRef.current += 1; // invalidate in-flight polls
 
     const saved = await api<LogEntry>('/private/log-entries', json('POST', entry));
-    setLogEntries((prev) => prev.filter((e) => e.id !== tempId));
+    // THE flicker fix: the saved entry replaces the optimistic temp entry in
+    // the same tick the POST resolves. Previously the temp entry was filtered
+    // out and `saved` was never added, so the new row vanished from the list
+    // until the next poll happened to restore it.
+    setLogEntries((prev) => {
+      const withoutTemp = prev.filter((e) => e.id !== tempId);
+      return withoutTemp.some((e) => e.id === saved.id) ? withoutTemp : [saved, ...withoutTemp];
+    });
     showToast(`Pre-Print Form ${saved.uniqueCode} saved`);
     return saved;
   };
@@ -479,8 +561,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Optimistic status change to Archived
     setLogEntries((prev) => prev.map((e) => (e.id === id ? { ...e, status: 'Archived' as const } : e)));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
 
     const saved = await api<LogEntry>(`/private/log-entries/${encodeURIComponent(id)}/archive`, json('POST', completion));
+
+    // Adopt the server-saved entry (status, BIN assignment, timestamps) in
+    // place of the optimistic status toggle.
+    setLogEntries((prev) => prev.map((e) => (e.id === saved.id ? saved : e)));
 
     // The backend creates/updates the physical records row (arms_ref = unique
     // code, archive_status "Archived") during archiving. Mirror it optimistically
@@ -539,10 +626,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     purpose: string;
     date: string;
   }) => {
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     return await api<{ transactionSeries: string; armsRef: string }>('/private/borrow-requests', json('POST', params));
   };
 
   const decision = async (notificationId: string, value: 'approve' | 'reject') => {
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await api(`/private/notifications/${encodeURIComponent(notificationId)}/decision`, json('POST', { decision: value }));
     showToast(value === 'approve' ? 'Borrow request approved' : 'Borrow request rejected');
   };
@@ -554,12 +643,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const markNotificationRead = async (id: string) => {
     const item = notifications.find((n) => n.id === id);
     if (item) setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await api(`/private/notifications/${encodeURIComponent(id)}`, json('PATCH', { isRead: true }));
   };
 
   const markAllNotificationsRead = async () => {
     const unreadIds = notifications.filter((n) => !n.isRead).map((n) => n.id);
     setNotifications((prev) => prev.map((n) => (!n.isRead ? { ...n, isRead: true } : n)));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await Promise.all(unreadIds.map((id) => api(`/private/notifications/${encodeURIComponent(id)}`, json('PATCH', { isRead: true }))));
   };
 
@@ -567,11 +658,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const item = notifications.find((n) => n.id === id);
     if (!item) return;
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isStarred: !n.isStarred } : n)));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await api(`/private/notifications/${encodeURIComponent(id)}`, json('PATCH', { isStarred: !item.isStarred }));
   };
 
   const deleteNotification = async (id: string) => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
     await api(`/private/notifications/${encodeURIComponent(id)}`, json('DELETE'));
   };
 

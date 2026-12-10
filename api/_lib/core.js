@@ -51,6 +51,29 @@ export function getMonthCapacity(year, month) {
 export const uuidv4 = uuid;
 export { nowStamp, todayStamp, hashToken, run, sb, supabaseEnvStatus };
 
+// ---------------------------------------------------------------------------
+// Anti-caching response headers (fix for stale/empty cached GET snapshots).
+// Vercel's CDN must NEVER cache an /api/* response: a cached snapshot of
+// GET /api/log-entries taken during a cold start (empty database window) or
+// mid-transaction would be served to every user until it expires, making live
+// entries "disappear" and then reappear on the next poll. Supabase is the
+// single source of truth — every request must reach the function.
+// ---------------------------------------------------------------------------
+export const NO_STORE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+  Pragma: 'no-cache',
+  Expires: '0',
+  'Surrogate-Control': 'no-store',
+};
+
+/** Applies the no-store policy to a Node/Vercel serverless response object. */
+export function applyNoStoreHeaders(res) {
+  if (!res || typeof res.setHeader !== 'function') return res;
+  for (const [name, value] of Object.entries(NO_STORE_HEADERS)) res.setHeader(name, value);
+  return res;
+}
+
+
 export const userView = user => ({ id: user.id, name: user.full_name, email: user.email, role: user.role, roleTitle: user.role_title, department: user.department, status: user.status || 'active' });
 
 // ---------------------------------------------------------------------------

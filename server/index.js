@@ -19,6 +19,14 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+  if (req.path.startsWith('/api/')) {
+    // Never cache API responses (mirrors the Vercel function headers): a stale
+    // or empty cached GET snapshot must never wipe live data in the UI.
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
+  }
   next();
 });
 app.use(express.json({ limit: '1mb' }));
@@ -626,6 +634,16 @@ app.get('/api/private/data', (req,res) => {
   const storageLocations = listStorageLocations(undefined, undefined, undefined);
   res.json({ user:req.user, records, requests, notifications, dailyLogs, logEntries, activities, activeUsers, storageLocations });
 });
+// === Individual list endpoints (Live Sync polls) — previously missing, which
+// made the frontend live off its localStorage cache and freshly saved rows
+// "disappear" until a full bootstrap. Mirrors the Vercel API routes. ===
+app.get('/api/private/records', (req,res) => res.json(db.prepare(`${recordSelect} ORDER BY r.created_at DESC`).all().map(recordView)));
+app.get('/api/private/log-entries', (req,res) => res.json(db.prepare('SELECT e.*,u.full_name AS created_by_name FROM log_entries e JOIN users u ON u.id=e.created_by ORDER BY e.created_at DESC,e.rowid DESC').all().map(mapLogEntry)));
+app.get('/api/private/notifications', (req,res) => res.json(db.prepare('SELECT * FROM notifications ORDER BY created_at DESC').all().map(mapNotification)));
+app.get('/api/private/borrow-requests', (req,res) => res.json(db.prepare('SELECT * FROM borrow_requests ORDER BY created_at DESC').all().map(mapRequest)));
+app.get('/api/private/activities', (req,res) => res.json(db.prepare('SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 100').all().map(mapActivity)));
+app.get('/api/private/active-users', (req,res) => res.json(db.prepare('SELECT DISTINCT u.id,u.full_name,u.email,u.role,s.last_seen_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.expires_at>CURRENT_TIMESTAMP AND s.last_seen_at>=datetime(\'now\',\'-2 minutes\')').all().map(u=>({ userId:u.id,name:u.full_name,email:u.email,role:u.role,onlineAt:u.last_seen_at }))));
+app.get('/api/private/log-counts', (req,res) => res.json(db.prepare('SELECT * FROM log_counts ORDER BY created_at DESC').all().map(r=>({ id:r.id,date:r.date,inbound:r.inbound,outbound:r.outbound,scrap:r.scrap,inventory:r.inventory,rhTemp:r.rh_temp,rackInspections:r.rack_inspections,mhePreOps:r.mhe_pre_ops,submittedBy:r.submitted_by,submittedAt:r.created_at }))));
 app.post('/api/private/heartbeat', (req,res)=>{ db.prepare('UPDATE sessions SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?').run(req.sessionId); res.json({ok:true}); });
 app.post('/api/private/records', (req,res) => {
   try { const id=saveRecord(req.body,req.user); const saved=recordView(db.prepare(`${recordSelect} WHERE r.id=?`).get(id)); addActivity(req.user,'upload','Record registered',`Registered ${saved.armsRef}`,saved.armsRef,'Available'); res.status(201).json(saved); }
