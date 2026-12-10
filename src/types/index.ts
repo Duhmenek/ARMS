@@ -156,7 +156,7 @@ export interface DailyLogCount {
 export type CheckYN = 'Y' | 'N' | '';
 export type CheckOK = 'OK' | 'NOT OK' | '';
 
-/** One row of the 44-line Activity Report line-items table (ALI-LFS-OPS-25-008). */
+/** One row of the Activity Report line-items table (ALI-LFS-OPS-25-008 REV 00). Default is 25 rows; grows for populated records. */
 export interface LogEntryLineItem {
   materialNumber: string;   // MATERIAL #
   description: string;      // MATERIAL DESCRIPTION
@@ -250,7 +250,7 @@ export interface LogEntry {
   countedCheckedBy?: string;        // COUNTED / CHECKED BY
   loadedBy?: string;                // LOADED BY
   validatedBy?: string;             // VALIDATED BY
-  // Activity Report 44-line items + checklists (persisted in batch_details.meta.outbound)
+  // Activity Report line items + checklists (persisted in batch_details.meta.outbound)
   lineItems?: LogEntryLineItem[];
   outboundChecklists?: OutboundChecklists;
   // Legacy fields (keeping for backward compatibility)
@@ -379,7 +379,7 @@ export interface LogEntryCompletionInput {
   countedCheckedBy?: string;        // COUNTED / CHECKED BY
   loadedBy?: string;                // LOADED BY
   validatedBy?: string;             // VALIDATED BY
-  // Activity Report 44-line items + checklists (persisted in batch_details.meta.outbound)
+  // Activity Report line items + checklists (persisted in batch_details.meta.outbound)
   lineItems?: LogEntryLineItem[];
   outboundChecklists?: OutboundChecklists;
   // Legacy fields (keeping for backward compatibility)

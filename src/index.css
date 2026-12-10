@@ -77,10 +77,11 @@
 }
 
 @media print {
-  /* The 14-column Activity Report table needs landscape; 6mm margins keep the
-     whole document on exactly one A4 sheet. */
-  @page { size: A4 landscape; margin: 6mm; }
-  /* The Archive Record Index Sheet is a narrow document - keep it portrait. */
+  /* All ARMS forms print A4 portrait; 6mm margins maximize the printable area.
+     The compacted 25-row Outbound Activity Report fits a single portrait page. */
+  @page { size: A4 portrait; margin: 6mm; }
+  /* Named alias still referenced by the Archive Record Index Sheet and the
+     Inbound Authority to Receive — now identical to the default portrait page. */
   @page arms-portrait { size: A4 portrait; margin: 6mm; }
   html, body {
     height: auto !important;
@@ -190,13 +191,30 @@
   #arms-print-sheet .log-entry-signature-box { min-height: 42px !important; height: 42px !important; padding: 3px 4px !important; }
   #arms-print-sheet table { font-size: 8px !important; }
   #arms-print-sheet th, #arms-print-sheet td { padding-top: 1px !important; padding-bottom: 1px !important; line-height: 1.05 !important; }
-  /* Outbound Activity Report — 44 line rows must fit a single A4 landscape page */
-  #arms-print-sheet.arms-print-outbound tbody tr { height: 11px !important; }
-  #arms-print-sheet.arms-print-outbound .ar-line-items { font-size: 6.5px !important; }
-  #arms-print-sheet.arms-print-outbound .ar-line-items tbody tr { height: 10px !important; }
-  #arms-print-sheet.arms-print-outbound .ar-line-items td { padding-top: 0 !important; padding-bottom: 0 !important; line-height: 10px !important; }
-  #arms-print-sheet.arms-print-outbound .ar-line-items th { font-size: 5.5px !important; line-height: 1.1 !important; }
+  /* Outbound Activity Report — strict single-page A4 portrait. The compact
+     25-row line-items table (records with more populated items grow the table
+     to their own count) leaves room for the checklists, Corrective Action,
+     Remarks and the four signatory boxes on one sheet. */
+  #arms-print-sheet.arms-print-outbound { font-size: 9px !important; line-height: 1.15 !important; }
+  /* Keep every structural block (header, sections, line-items table,
+     signatories) intact on the page. The sheet ROOT stays break-inside: auto —
+     `avoid` on the root pushed the whole document to page 2 and left page 1
+     blank (see the #arms-print-sheet rule above). */
+  #arms-print-sheet.arms-print-outbound > * { break-inside: avoid !important; page-break-inside: avoid !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items { font-size: 9px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items tbody tr { height: 16px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items td { padding-top: 1.5px !important; padding-bottom: 1.5px !important; line-height: 11px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items th { font-size: 7px !important; line-height: 1.1 !important; padding-top: 1.5px !important; padding-bottom: 1.5px !important; }
   #arms-print-sheet.arms-print-outbound header h1 { font-size: 15px !important; }
+  /* Slightly tighten the 3-column checklists, Corrective Action / Remarks and
+     the four signatory boxes so everything stays on one A4 portrait page. */
+  #arms-print-sheet.arms-print-outbound .ar-checklists td { padding-top: 0 !important; padding-bottom: 0 !important; line-height: 1.15 !important; }
+  #arms-print-sheet.arms-print-outbound .ar-corrective,
+  #arms-print-sheet.arms-print-outbound .ar-remarks { padding: 2px 4px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-corrective textarea,
+  #arms-print-sheet.arms-print-outbound .ar-remarks textarea { padding-top: 0 !important; padding-bottom: 0 !important; }
+  #arms-print-sheet.arms-print-outbound .ar-signatory { padding-top: 1px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-signature-gap { margin-top: 9px !important; }
   #arms-print-sheet tr { break-inside: avoid !important; page-break-inside: avoid !important; }
   /* Fallback for engines without :has(): LogEntryPrintModal tags <body> with
      .arms-printing-log right before window.print(). These rules stand alone

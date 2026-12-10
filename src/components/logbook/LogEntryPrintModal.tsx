@@ -146,12 +146,31 @@ const ATR_CONDITION_ROWS = [
 // ---------------------------------------------------------------------------
 const AR_FORM_NO = 'ALI-LFS-OPS-25-008';
 const AR_REV = 'REV 00';
-const OUTBOUND_LINE_ROWS = 44;
+/** Default empty line-item rows of the Activity Report table (numbered 1-25). */
+const OUTBOUND_LINE_ROWS = 25;
 
 const blankLineItem = (): LogEntryLineItem => ({
   materialNumber: '', description: '', batch: '', qty: '', uom: '', palletBag: '',
   sled: '', sscc: '', loc: '', pckr: '', chkr: '', stockCondition: '', remarks: '',
 });
+
+/**
+ * Line rows for the Activity Report table: 25 compact rows by default. A record
+ * already holding more than 25 populated line items (legacy 44-row sheets; the
+ * API grid is padded with blank rows) grows the table to its last populated row
+ * so no stored data is cut off.
+ */
+const buildOutboundLineItems = (stored?: LogEntryLineItem[] | null): LogEntryLineItem[] => {
+  const merged = Array.from(
+    { length: Math.max(OUTBOUND_LINE_ROWS, stored?.length ?? 0) },
+    (_, index) => ({ ...blankLineItem(), ...(stored?.[index] || {}) }),
+  );
+  const lastPopulated = merged.reduce(
+    (last, item, index) => (Object.values(item).some(value => String(value ?? '').trim() !== '') ? index + 1 : last),
+    0,
+  );
+  return merged.slice(0, Math.max(OUTBOUND_LINE_ROWS, lastPopulated));
+};
 
 const VAN_BEFORE_ITEMS = ['Tire choke/s', 'Drip Pan', 'A-frame', 'Keys surrendered to LP/Checker', 'CV/WVIC & VDIC conducted', 'OK for loading'];
 const PALLET_TRUCK_ITEMS = ['Parts are clean and in good condition', 'Free from oil leak'];
@@ -298,8 +317,8 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
     countedCheckedBy: entry.countedCheckedBy || '',
     loadedBy: entry.loadedBy || '',
     validatedBy: entry.validatedBy || '',
-    // Activity Report 44-line items + checklists (batch_details.meta.outbound)
-    lineItems: Array.from({ length: OUTBOUND_LINE_ROWS }, (_, index) => ({ ...blankLineItem(), ...(entry.lineItems?.[index] || {}) })),
+    // Activity Report line items + checklists (batch_details.meta.outbound)
+    lineItems: buildOutboundLineItems(entry.lineItems),
     outboundChecklists: {
       vanBefore: { ...(entry.outboundChecklists?.vanBefore || {}) },
       palletTruck: { ...(entry.outboundChecklists?.palletTruck || {}) },
@@ -395,7 +414,7 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
   const renderOutboundForm = () => {
     const lineItems: LogEntryLineItem[] = editing && draft.lineItems
       ? draft.lineItems
-      : Array.from({ length: OUTBOUND_LINE_ROWS }, (_, index) => ({ ...blankLineItem(), ...(currentEntry.lineItems?.[index] || {}) }));
+      : buildOutboundLineItems(currentEntry.lineItems);
     const qtyTotal = lineItems.reduce((acc, item) => {
       const parsed = parseFloat(String(item.qty || '').replace(/[^0-9.-]/g, ''));
       return Number.isFinite(parsed) ? acc + parsed : acc;
@@ -453,10 +472,10 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
       <input
         value={String(lineItems[row]?.[key] || '')}
         onChange={e => handleInputChange(`lineItems.${row}.${key}`, e.target.value)}
-        className={`w-full min-w-0 bg-transparent text-[6.5px] leading-[10px] text-slate-900 focus:outline-none ${center ? 'text-center' : ''}`}
+        className={`w-full min-w-0 bg-transparent text-[9px] leading-[11px] text-slate-900 focus:outline-none ${center ? 'text-center' : ''}`}
       />
     ) : (
-      <span className={`block truncate text-[6.5px] leading-[10px] text-slate-900 ${center ? 'text-center' : ''}`}>{String(lineItems[row]?.[key] || '') || '\u00A0'}</span>
+      <span className={`block truncate text-[9px] leading-[11px] text-slate-900 ${center ? 'text-center' : ''}`}>{String(lineItems[row]?.[key] || '') || '\u00A0'}</span>
     );
     const refRow = (label: string, field: string, last?: boolean) => (
       <div className={`flex items-center gap-1 px-1.5 py-[2px] ${last ? '' : 'border-b border-slate-300'}`}>
@@ -465,9 +484,9 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
       </div>
     );
     const signatoryBox = (label: string, field: string) => (
-      <div className='flex flex-col px-2 pt-1'>
+      <div className='ar-signatory flex flex-col px-2 pt-1'>
         <p className='text-center text-[6.5px] font-black uppercase text-slate-900'>{label}</p>
-        <div className='mt-[14px] border-t border-slate-800 pt-px'>
+        <div className='ar-signature-gap mt-[14px] border-t border-slate-800 pt-px'>
           {editing ? (
             <input value={String(getFieldValue(field) || '')} onChange={e => handleInputChange(field, e.target.value)} className='w-full bg-transparent text-center text-[7.5px] font-bold text-slate-900 focus:outline-none' />
           ) : (
@@ -547,8 +566,8 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
         </div>
       </section>
 
-      {/* ── LINE ITEMS — 14 columns × 44 rows + TOTAL ── */}
-      <table className='ar-line-items w-full border-collapse text-[6.5px] text-slate-900'>
+      {/* ── LINE ITEMS — 14 columns × 25 rows (grows for populated records) + TOTAL ── */}
+      <table className='ar-line-items w-full border-collapse text-[9px] text-slate-900'>
         <colgroup>
           <col className='w-[2.5%]' />
           <col className='w-[8%]' />
@@ -568,39 +587,39 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
         <thead>
           <tr className='bg-slate-100 print:bg-slate-100'>
             {['#', 'MATERIAL #', 'MATERIAL DESCRIPTION', 'BATCH', 'QTY', 'UoM', 'PALLET/BAG #', 'SLED', 'SSCC #', 'LOC', 'PCKR', 'CHKR', 'STOCK CONDITION', 'REMARKS'].map(label => (
-              <th key={label} className='border border-slate-800 px-[2px] py-[1px] text-center text-[5.5px] font-black uppercase leading-[1.1] text-slate-900'>{label}</th>
+              <th key={label} className='border border-slate-800 px-[2px] py-[1.5px] text-center text-[7px] font-black uppercase leading-[1.1] text-slate-900'>{label}</th>
             ))}
           </tr>
         </thead>
         <tbody>
           {lineItems.map((_, row) => (
-            <tr key={row} className='border-b border-slate-300'>
-              <td className='border-r border-slate-300 px-[2px] text-center text-[6px] font-bold text-slate-700'>{row + 1}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'materialNumber', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'description')}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'batch', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'qty', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'uom', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'palletBag', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'sled', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'sscc', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'loc', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'pckr', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'chkr', true)}</td>
-              <td className='border-r border-slate-300 px-[2px]'>{lineCell(row, 'stockCondition')}</td>
-              <td className='px-[2px]'>{lineCell(row, 'remarks')}</td>
+            <tr key={row} className='h-[16px] border-b border-slate-300'>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px] text-center text-[7px] font-bold text-slate-700'>{row + 1}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'materialNumber', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'description')}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'batch', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'qty', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'uom', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'palletBag', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'sled', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'sscc', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'loc', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'pckr', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'chkr', true)}</td>
+              <td className='border-r border-slate-300 px-[2px] py-[1.5px]'>{lineCell(row, 'stockCondition')}</td>
+              <td className='px-[2px] py-[1.5px]'>{lineCell(row, 'remarks')}</td>
             </tr>
           ))}
           <tr className='bg-slate-100 font-black print:bg-slate-100'>
-            <td colSpan={4} className='border border-slate-800 px-[2px] text-center text-[6.5px] uppercase text-slate-900'>Total</td>
-            <td className='border border-slate-800 px-[2px] text-center text-[6.5px] text-slate-900'>{qtyTotalDisplay}</td>
+            <td colSpan={4} className='border border-slate-800 px-[2px] text-center text-[9px] uppercase text-slate-900'>Total</td>
+            <td className='border border-slate-800 px-[2px] text-center text-[9px] text-slate-900'>{qtyTotalDisplay}</td>
             <td colSpan={9} className='border border-slate-800 px-[2px]'>&nbsp;</td>
           </tr>
         </tbody>
       </table>
 
       {/* ── BOTTOM CHECKLISTS — 3 columns ── */}
-      <section className='grid grid-cols-3 border-b border-slate-900 text-slate-900'>
+      <section className='ar-checklists grid grid-cols-3 border-b border-slate-900 text-slate-900'>
         {/* LEFT — van/truck before loading + pallet truck */}
         <div className='border-r border-slate-800'>
           {checklistHeader('Van/Truck Checklist Before Loading')}
@@ -706,7 +725,7 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
 
       {/* ── CORRECTIVE ACTION / REMARKS (full-width split) ── */}
       <section className='grid grid-cols-2 border-b border-slate-900'>
-        <div className='border-r border-slate-800 p-1'>
+        <div className='ar-corrective border-r border-slate-800 p-1'>
           <p className='text-[6px] font-black uppercase text-slate-900'>Corrective Action:</p>
           {editing ? (
             <textarea value={String(draft.correctiveAction || '')} onChange={e => handleInputChange('correctiveAction', e.target.value)} rows={2} className='w-full resize-none bg-transparent text-[7px] leading-[1.3] text-slate-900 focus:outline-none' />
@@ -714,7 +733,7 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
             <p className='min-h-[18px] whitespace-pre-wrap text-[7px] leading-[1.3] text-slate-900'>{currentEntry.correctiveAction || '\u00A0'}</p>
           )}
         </div>
-        <div className='p-1'>
+        <div className='ar-remarks p-1'>
           <p className='text-[6px] font-black uppercase text-slate-900'>Remarks:</p>
           {editing ? (
             <textarea value={String(draft.remarks || '')} onChange={e => handleInputChange('remarks', e.target.value)} rows={2} className='w-full resize-none bg-transparent text-[7px] leading-[1.3] text-slate-900 focus:outline-none' />
@@ -1070,7 +1089,8 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
 
   return (
     <div className='arms-print-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4'>
-      <article id='arms-print-sheet' className={`m-4 border-2 border-slate-900 bg-white text-slate-900 sm:m-7 max-h-[92vh] overflow-y-auto ${currentEntry.transactionType === 'Outbound' ? 'arms-print-outbound' : 'arms-print-inbound'}`}>
+      {/* Print: fill the A4 portrait page (6mm margins) at compact 9px/leading-tight. */}
+      <article id='arms-print-sheet' className={`m-4 border-2 border-slate-900 bg-white text-slate-900 sm:m-7 max-h-[92vh] overflow-y-auto print:w-full print:max-w-none print:text-[9px] print:leading-tight ${currentEntry.transactionType === 'Outbound' ? 'arms-print-outbound' : 'arms-print-inbound'}`}>
         {currentEntry.transactionType === 'Outbound' ? (
           renderOutboundForm()
         ) : (
