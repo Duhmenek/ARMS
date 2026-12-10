@@ -1,9 +1,10 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { FileRecord, BorrowRequest, LogEntry, ActiveUserPresence, User } from '../../types';
-import { Search, X, Eye, Printer, Edit2, FolderOpen, Truck, FileText, Users, ArrowLeft } from 'lucide-react';
+import { UnifiedTransaction, STAGE_META, STAGE_FILTERS, TransactionStage } from '../../utils/transactions';
+import { Search, X, Eye, Printer, Edit2, FolderOpen, Truck, FileText, Users, Layers, ArrowLeft } from 'lucide-react';
 
-type DrillDownCategory = 'archived' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers';
+type DrillDownCategory = 'allTransactions' | 'archived' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers';
 
 interface DashboardDrillDownModalProps {
   isOpen: boolean;
@@ -18,6 +19,13 @@ const categoryConfig: Record<DrillDownCategory, {
   color: string;
   bgColor: string;
 }> = {
+  allTransactions: { 
+    title: 'All Transactions', 
+    subtitle: 'Every document from Pre-Print to Archive', 
+    icon: <Layers className="w-5 h-5" />,
+    color: 'text-[#0A5C1D]',
+    bgColor: 'bg-[#A8E0A8]/30 border-[#A8E0A8]'
+  },
   archived: { 
     title: 'Archived Files', 
     subtitle: 'Records filed in BINs and physically stored', 
@@ -70,6 +78,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
     logEntries, 
     dailyLogs, 
     activeUsers, 
+    allTransactions,
     currentUser,
     setActiveTab,
     updateFileRecord,
@@ -79,6 +88,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   } = useApp();
 
   const [activeCategory, setActiveCategory] = useState<DrillDownCategory>(initialCategory);
+  const [stageFilter, setStageFilter] = useState<'all' | TransactionStage>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<any>(null);
 
@@ -88,69 +98,86 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   useEffect(() => {
     if (isOpen) {
       setActiveCategory(initialCategory);
+      setStageFilter('all');
       setSearchQuery('');
     }
   }, [isOpen, initialCategory]);
 
   // Filter and search logic per category - STRICT PER-CARD DATA ISOLATION
-  // Each category uses its own dedicated data source and filter logic matching KPI computation exactly
+  // Every transaction category draws from the same unified, deduplicated
+  // `allTransactions` list the KPI boxes use, so counts can never diverge.
   const filteredData = useMemo(() => {
     const query = searchQuery.toLowerCase().trim();
     
     switch (activeCategory) {
-      case 'archived': {
-        // KPI: files.filter(file => file.archiveStatus === 'Archived').length
-        let data = files.filter(f => isStatus(f.archiveStatus ?? '', 'Archived'));
+      case 'allTransactions': {
+        let data = allTransactions;
+        if (stageFilter !== 'all') data = data.filter(t => t.stage === stageFilter);
         if (query) {
-          data = data.filter(f => 
-            f.armsRef.toLowerCase().includes(query) ||
-            f.materialDescription?.toLowerCase().includes(query) ||
-            f.transactionType.toLowerCase().includes(query) ||
-            f.location?.code.toLowerCase().includes(query) ||
-            f.location?.shelf.toLowerCase().includes(query)
+          data = data.filter(t => 
+            t.uniqueCode.toLowerCase().includes(query) ||
+            t.materialNumber.toLowerCase().includes(query) ||
+            t.materialDescription.toLowerCase().includes(query) ||
+            t.transactionType.toLowerCase().includes(query) ||
+            t.documentDate.toLowerCase().includes(query)
+          );
+        }
+        return data;
+      }
+      case 'archived': {
+        // KPI: unified stage "archived" only (never pre-print / pending entries)
+        let data = allTransactions.filter(t => t.stage === 'archived');
+        if (query) {
+          data = data.filter(t => 
+            t.uniqueCode.toLowerCase().includes(query) ||
+            t.materialNumber.toLowerCase().includes(query) ||
+            t.materialDescription.toLowerCase().includes(query) ||
+            t.transactionType.toLowerCase().includes(query) ||
+            (t.binCode || '').toLowerCase().includes(query) ||
+            t.documentDate.toLowerCase().includes(query)
           );
         }
         return data;
       }
       case 'pendingForPosting': {
-        // KPI: logEntries.filter(entry => entry.status === 'Pre-Print').length
-        let data = logEntries.filter(e => isStatus(e.status, 'Pre-Print'));
+        // KPI: unified stage "pending_posting" (Pre-Print log entries)
+        let data = allTransactions.filter(t => t.stage === 'pending_posting');
         if (query) {
-          data = data.filter(e => 
-            e.uniqueCode.toLowerCase().includes(query) ||
-            e.materialNumber.toLowerCase().includes(query) ||
-            e.materialDescription.toLowerCase().includes(query) ||
-            e.transactionType.toLowerCase().includes(query) ||
-            e.date.toLowerCase().includes(query)
+          data = data.filter(t => 
+            t.uniqueCode.toLowerCase().includes(query) ||
+            t.materialNumber.toLowerCase().includes(query) ||
+            t.materialDescription.toLowerCase().includes(query) ||
+            t.transactionType.toLowerCase().includes(query) ||
+            t.documentDate.toLowerCase().includes(query)
           );
         }
         return data;
       }
       case 'pendingForArchive': {
-        // KPI: logEntries.filter(entry => entry.status === 'Posted').length
-        let data = logEntries.filter(e => isStatus(e.status, 'Posted'));
+        // KPI: unified stage "pending_archive" (Posted forms awaiting BIN assignment)
+        let data = allTransactions.filter(t => t.stage === 'pending_archive');
         if (query) {
-          data = data.filter(e => 
-            e.uniqueCode.toLowerCase().includes(query) ||
-            e.materialNumber.toLowerCase().includes(query) ||
-            e.materialDescription.toLowerCase().includes(query) ||
-            e.transactionType.toLowerCase().includes(query) ||
-            e.date.toLowerCase().includes(query)
+          data = data.filter(t => 
+            t.uniqueCode.toLowerCase().includes(query) ||
+            t.materialNumber.toLowerCase().includes(query) ||
+            t.materialDescription.toLowerCase().includes(query) ||
+            t.transactionType.toLowerCase().includes(query) ||
+            t.documentDate.toLowerCase().includes(query)
           );
         }
         return data;
       }
       case 'borrowed': {
-        // KPI: files.filter(file => file.status === 'Borrowed' || file.physicalStatus === 'Borrowed').length
-        // CRITICAL FIX: Use FileRecord (files) not BorrowRequest - matches KPI computation exactly
-        let data = files.filter(f => isStatus(f.status, 'Borrowed') || isStatus(f.physicalStatus ?? '', 'Borrowed'));
+        // KPI: unified stage "borrowed" (archived files currently pulled out)
+        let data = allTransactions.filter(t => t.stage === 'borrowed');
         if (query) {
-          data = data.filter(f => 
-            f.armsRef.toLowerCase().includes(query) ||
-            f.materialDescription?.toLowerCase().includes(query) ||
-            f.transactionType.toLowerCase().includes(query) ||
-            f.location?.code.toLowerCase().includes(query) ||
-            f.location?.shelf.toLowerCase().includes(query)
+          data = data.filter(t => 
+            t.uniqueCode.toLowerCase().includes(query) ||
+            t.materialNumber.toLowerCase().includes(query) ||
+            t.materialDescription.toLowerCase().includes(query) ||
+            t.transactionType.toLowerCase().includes(query) ||
+            (t.binCode || '').toLowerCase().includes(query) ||
+            t.documentDate.toLowerCase().includes(query)
           );
         }
         return data;
@@ -171,190 +198,134 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
       default:
         return [];
     }
-  }, [activeCategory, searchQuery, files, logEntries, dailyLogs, borrowRequests, activeUsers, currentUser]);
+  }, [activeCategory, stageFilter, searchQuery, allTransactions, activeUsers]);
 
   // Action handlers
-  const handleViewFile = (file: FileRecord) => {
-    setSelectedItem({ type: 'file', data: file });
-  };
-
-  const handlePrintFile = (file: FileRecord) => {
-    // Navigate to find file view with this file selected for printing
-    setActiveTab('findfile');
-    onClose();
-    // The FindFileView will handle the print from there
-  };
-
-  const handleEditLogEntry = (entry: LogEntry) => {
-    setActiveTab('logbook');
-    onClose();
-    // LogBookView will show the entry for editing
-  };
-
-  const handleArchiveLogEntry = async (entry: LogEntry) => {
-    // Open archive completion modal - this would need the LogEntryPrintModal
-    // For now, navigate to logbook
-    setActiveTab('logbook');
+  // Records (physically filed files) live in FIND FILE; log entries live in
+  // the LOG BOOK where pre-print forms are completed, posted, and archived.
+  const navigateTo = (tab: string) => {
+    setActiveTab(tab);
     onClose();
   };
 
-  const handleReturnBorrowed = async (request: BorrowRequest) => {
-    try {
-      await returnBorrowedFile(request.armsRef);
-    } catch (error) {
-      console.error('Failed to return file:', error);
-    }
-  };
+  const handleViewTransaction = (t: UnifiedTransaction) => navigateTo(t.record ? 'findfile' : 'logbook');
+  const handleEditTransaction = (t: UnifiedTransaction) => navigateTo(t.source === 'log' ? 'logbook' : 'findfile');
+  const handlePrintTransaction = (t: UnifiedTransaction) => navigateTo(t.record ? 'findfile' : 'logbook');
 
-  const handleApproveBorrow = async (request: BorrowRequest) => {
-    // This would trigger the approval flow
-    setActiveTab('notifications');
-    onClose();
-  };
+  const transactionTypeBadge = (type: string) => (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
+      type === 'Inbound' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
+    }`}>
+      {type}
+    </span>
+  );
 
-  const renderArchivedRow = (file: FileRecord) => (
+  const stageBadge = (t: UnifiedTransaction) => (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${STAGE_META[t.stage].badgeClass}`}>
+      {STAGE_META[t.stage].label}
+    </span>
+  );
+
+  const binCell = (binCode: string | null) => binCode ? (
+    <span className="font-mono text-slate-700">{binCode}</span>
+  ) : (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-500">
+      Unassigned
+    </span>
+  );
+
+  const actionButtons = (t: UnifiedTransaction) => (
+    <div className="flex items-center space-x-2">
+      <button 
+        onClick={() => handleViewTransaction(t)}
+        className="text-emerald-600 hover:text-emerald-800 p-1.5 rounded hover:bg-emerald-50 transition-colors"
+        title="View details"
+      >
+        <Eye className="w-4 h-4" />
+      </button>
+      <button 
+        onClick={() => handleEditTransaction(t)}
+        className="text-blue-600 hover:text-blue-800 p-1.5 rounded hover:bg-blue-50 transition-colors"
+        title="Edit"
+      >
+        <Edit2 className="w-4 h-4" />
+      </button>
+      <button 
+        onClick={() => handlePrintTransaction(t)}
+        className="text-slate-600 hover:text-slate-800 p-1.5 rounded hover:bg-slate-100 transition-colors"
+        title="Print"
+      >
+        <Printer className="w-4 h-4" />
+      </button>
+    </div>
+  );
+
+  const renderAllTransactionsRow = (t: UnifiedTransaction) => (
     <tr className="hover:bg-slate-50 transition-colors">
-      <td className="px-4 py-3 text-sm font-mono text-slate-700">{file.armsRef}</td>
-      <td className="px-4 py-3 text-sm text-slate-600">
-        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-          file.transactionType === 'Inbound' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
-        }`}>
-          {file.transactionType}
-        </span>
-      </td>
-      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{file.materialDescription || file.materialNumber}</td>
-      <td className="px-4 py-3 text-sm text-slate-600 font-mono">
-        {file.location?.zone} {file.location?.shelf} {file.location?.folder}
-      </td>
-      <td className="px-4 py-3 text-sm text-slate-500">{file.createdAt?.slice(0, 10)}</td>
-      <td className="px-4 py-3 text-sm">
-        <div className="flex items-center space-x-2">
-          <button 
-            onClick={() => handleViewFile(file)}
-            className="text-emerald-600 hover:text-emerald-800 p-1.5 rounded hover:bg-emerald-50 transition-colors"
-            title="View details"
-          >
-            <Eye className="w-4 h-4" />
-          </button>
-          <button 
-            onClick={() => handlePrintFile(file)}
-            className="text-slate-600 hover:text-slate-800 p-1.5 rounded hover:bg-slate-100 transition-colors"
-            title="Print"
-          >
-            <Printer className="w-4 h-4" />
-          </button>
-        </div>
-      </td>
+      <td className="px-4 py-3 text-sm font-mono text-slate-700">{t.uniqueCode}</td>
+      <td className="px-4 py-3 text-sm text-slate-600">{transactionTypeBadge(t.transactionType)}</td>
+      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{t.materialDescription || t.materialNumber || '—'}</td>
+      <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
+      <td className="px-4 py-3 text-sm">{stageBadge(t)}</td>
+      <td className="px-4 py-3 text-sm">{binCell(t.binCode)}</td>
+      <td className="px-4 py-3 text-sm">{actionButtons(t)}</td>
     </tr>
   );
 
-  const renderPendingForPostingRow = (entry: LogEntry) => (
+  const renderArchivedRow = (t: UnifiedTransaction) => (
     <tr className="hover:bg-slate-50 transition-colors">
-      <td className="px-4 py-3 text-sm font-mono text-slate-700">{entry.uniqueCode}</td>
-      <td className="px-4 py-3 text-sm text-slate-600">
-        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-          entry.transactionType === 'Inbound' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
-        }`}>
-          {entry.transactionType}
-        </span>
-      </td>
-      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{entry.materialDescription}</td>
-      <td className="px-4 py-3 text-sm text-slate-500">{entry.date}</td>
+      <td className="px-4 py-3 text-sm font-mono text-slate-700">{t.uniqueCode}</td>
+      <td className="px-4 py-3 text-sm text-slate-600">{transactionTypeBadge(t.transactionType)}</td>
+      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{t.materialDescription || t.materialNumber || '—'}</td>
+      <td className="px-4 py-3 text-sm">{binCell(t.binCode)}</td>
+      <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
+      <td className="px-4 py-3 text-sm">{actionButtons(t)}</td>
+    </tr>
+  );
+
+  const renderPendingForPostingRow = (t: UnifiedTransaction) => (
+    <tr className="hover:bg-slate-50 transition-colors">
+      <td className="px-4 py-3 text-sm font-mono text-slate-700">{t.uniqueCode}</td>
+      <td className="px-4 py-3 text-sm text-slate-600">{transactionTypeBadge(t.transactionType)}</td>
+      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{t.materialDescription || t.materialNumber || '—'}</td>
+      <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
       <td className="px-4 py-3 text-sm">
         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700">
           Pre-Print
         </span>
       </td>
-      <td className="px-4 py-3 text-sm">
-        <div className="flex items-center space-x-2">
-          <button 
-            onClick={() => handleEditLogEntry(entry)}
-            className="text-blue-600 hover:text-blue-800 p-1.5 rounded hover:bg-blue-50 transition-colors"
-            title="Edit & Post"
-          >
-            <Edit2 className="w-4 h-4" />
-          </button>
-          <button 
-            onClick={() => handleViewFile({ ...entry } as any)}
-            className="text-slate-600 hover:text-slate-800 p-1.5 rounded hover:bg-slate-100 transition-colors"
-            title="View"
-          >
-            <Eye className="w-4 h-4" />
-          </button>
-        </div>
-      </td>
+      <td className="px-4 py-3 text-sm">{actionButtons(t)}</td>
     </tr>
   );
 
-  const renderPendingForArchiveRow = (entry: LogEntry) => (
+  const renderPendingForArchiveRow = (t: UnifiedTransaction) => (
     <tr className="hover:bg-slate-50 transition-colors">
-      <td className="px-4 py-3 text-sm font-mono text-slate-700">{entry.uniqueCode}</td>
-      <td className="px-4 py-3 text-sm text-slate-600">
-        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-          entry.transactionType === 'Inbound' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
-        }`}>
-          {entry.transactionType}
-        </span>
-      </td>
-      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{entry.materialDescription}</td>
-      <td className="px-4 py-3 text-sm text-slate-500">{entry.date}</td>
+      <td className="px-4 py-3 text-sm font-mono text-slate-700">{t.uniqueCode}</td>
+      <td className="px-4 py-3 text-sm text-slate-600">{transactionTypeBadge(t.transactionType)}</td>
+      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{t.materialDescription || t.materialNumber || '—'}</td>
+      <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
       <td className="px-4 py-3 text-sm">
         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">
           Posted
         </span>
       </td>
-      <td className="px-4 py-3 text-sm">
-        <div className="flex items-center space-x-2">
-          <button 
-            onClick={() => handleArchiveLogEntry(entry)}
-            className="text-purple-600 hover:text-purple-800 font-medium text-sm px-3 py-1.5 rounded bg-purple-50 hover:bg-purple-100 transition-colors"
-          >
-            Assign BIN
-          </button>
-          <button 
-            onClick={() => handleViewFile({ ...entry } as any)}
-            className="text-slate-600 hover:text-slate-800 p-1.5 rounded hover:bg-slate-100 transition-colors"
-            title="View"
-          >
-            <Eye className="w-4 h-4" />
-          </button>
-        </div>
-      </td>
+      <td className="px-4 py-3 text-sm">{actionButtons(t)}</td>
     </tr>
   );
 
-  const renderBorrowedRow = (file: FileRecord) => (
+  const renderBorrowedRow = (t: UnifiedTransaction) => (
     <tr className="hover:bg-slate-50 transition-colors">
-      <td className="px-4 py-3 text-sm font-mono text-slate-700">{file.armsRef}</td>
-      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{file.materialDescription || file.materialNumber}</td>
-      <td className="px-4 py-3 text-sm text-slate-600">{file.transactionType}</td>
-      <td className="px-4 py-3 text-sm text-slate-500">{file.createdAt?.slice(0, 10)}</td>
+      <td className="px-4 py-3 text-sm font-mono text-slate-700">{t.uniqueCode}</td>
+      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{t.materialDescription || t.materialNumber || '—'}</td>
+      <td className="px-4 py-3 text-sm text-slate-600">{transactionTypeBadge(t.transactionType)}</td>
+      <td className="px-4 py-3 text-sm">{binCell(t.binCode)}</td>
+      <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
       <td className="px-4 py-3 text-sm">
-        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-          isStatus(file.physicalStatus ?? '', 'Borrowed') ? 'bg-rose-100 text-rose-700' : 
-          isStatus(file.status, 'Borrowed') ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'
-        }`}>
-          {file.physicalStatus || file.status}
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-rose-100 text-rose-700">
+          Borrowed
         </span>
       </td>
-      <td className="px-4 py-3 text-sm">
-        <div className="flex items-center space-x-2">
-          <button 
-            onClick={() => handleViewFile(file)}
-            className="text-rose-600 hover:text-rose-800 p-1.5 rounded hover:bg-rose-50 transition-colors"
-            title="View details"
-          >
-            <Eye className="w-4 h-4" />
-          </button>
-          <button 
-            onClick={() => handlePrintFile(file)}
-            className="text-slate-600 hover:text-slate-800 p-1.5 rounded hover:bg-slate-100 transition-colors"
-            title="Print"
-          >
-            <Printer className="w-4 h-4" />
-          </button>
-        </div>
-      </td>
+      <td className="px-4 py-3 text-sm">{actionButtons(t)}</td>
     </tr>
   );
 
@@ -390,22 +361,37 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   );
 
   const renderRows = () => {
+    const rows = filteredData as UnifiedTransaction[];
     switch (activeCategory) {
+      case 'allTransactions':
+        return rows.map((t) => renderAllTransactionsRow(t));
       case 'archived':
-        return filteredData.map((file: FileRecord) => renderArchivedRow(file));
+        return rows.map((t) => renderArchivedRow(t));
       case 'pendingForPosting':
-        return filteredData.map((entry: LogEntry) => renderPendingForPostingRow(entry));
+        return rows.map((t) => renderPendingForPostingRow(t));
       case 'pendingForArchive':
-        return filteredData.map((entry: LogEntry) => renderPendingForArchiveRow(entry));
+        return rows.map((t) => renderPendingForArchiveRow(t));
       case 'borrowed':
-        return filteredData.map((file: FileRecord) => renderBorrowedRow(file));
+        return rows.map((t) => renderBorrowedRow(t));
       case 'activeUsers':
-        return filteredData.map((user: any) => renderActiveUsersRow(user));
+        return (filteredData as any[]).map((user) => renderActiveUsersRow(user));
     }
   };
 
   const renderHeaders = () => {
     switch (activeCategory) {
+      case 'allTransactions':
+        return (
+          <>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Unique Code</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Transaction Type</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Material / Reference No.</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Document Date</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Stage</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Assigned BIN</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Actions</th>
+          </>
+        );
       case 'archived':
         return (
           <>
@@ -445,6 +431,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Document Code</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Material / Details</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Type</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Assigned BIN</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Date</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Status</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Actions</th>
@@ -529,6 +516,37 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             </div>
           </div>
 
+          {/* Stage filter pills — ALL TRANSACTIONS only. Counts come from the
+              same unified list, so pills always match the KPI boxes exactly. */}
+          {activeCategory === 'allTransactions' && (
+            <div className="px-5 sm:px-6 py-3 border-b border-slate-100 bg-slate-50/60 flex flex-wrap items-center gap-2">
+              {STAGE_FILTERS.map((pill) => {
+                const count = pill.id === 'all'
+                  ? allTransactions.length
+                  : allTransactions.filter((t) => t.stage === pill.id).length;
+                const isActive = stageFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    onClick={() => setStageFilter(pill.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                      isActive
+                        ? 'bg-[#0A5C1D] text-white border-[#0A5C1D]'
+                        : 'bg-white text-slate-600 border-slate-200 hover:border-[#0A5C1D] hover:text-[#0A5C1D]'
+                    }`}
+                  >
+                    {pill.label}
+                    <span className={`inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-full text-[10px] font-bold ${
+                      isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                    }`}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Results Table */}
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -540,7 +558,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
                   renderRows()
                 ) : (
                   <tr>
-                    <td colSpan={6} className="px-4 py-12 text-center">
+                    <td colSpan={activeCategory === 'allTransactions' ? 7 : 6} className="px-4 py-12 text-center">
                       <div className="flex flex-col items-center space-y-3 text-slate-400">
                         {config.icon}
                         <p className="text-sm font-medium text-slate-600">No {config.title.toLowerCase()} found</p>

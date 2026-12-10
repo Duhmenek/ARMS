@@ -16,24 +16,28 @@ import {
   LogIn,
   LogOut,
   Radio,
+  Layers,
   ChevronRight,
   ExternalLink
 } from 'lucide-react';
 
 export const DashboardView: React.FC = () => {
-  const { kpiMetrics, activities, activeUsers, files, borrowRequests, setActiveTab, currentUser } = useApp();
+  const { kpiMetrics, activities, activeUsers, files, borrowRequests, allTransactions, setActiveTab, currentUser } = useApp();
   const [drillDownOpen, setDrillDownOpen] = useState(false);
-  const [drillDownCategory, setDrillDownCategory] = useState<'archived' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers'>('archived');
+  const [drillDownCategory, setDrillDownCategory] = useState<'allTransactions' | 'archived' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers'>('allTransactions');
 
   const openDrillDown = (category: typeof drillDownCategory) => {
     setDrillDownCategory(category);
     setDrillDownOpen(true);
   };
   const categoryColors = ['#0A5C1D', '#1B8A2F', '#2FA848', '#A8E0A8', '#222222'];
+  // DOCUMENTS BY CATEGORY strictly counts records whose normalized lifecycle
+  // stage is "archived" — never pre-print or pending-posting entries.
+  const archivedTransactions = allTransactions.filter(t => t.stage === 'archived');
   const categoryCounts = new Map<string, number>();
-  files.forEach(file => categoryCounts.set(file.transactionType, (categoryCounts.get(file.transactionType) || 0) + 1));
+  archivedTransactions.forEach(t => categoryCounts.set(t.transactionType, (categoryCounts.get(t.transactionType) || 0) + 1));
   const categoryBreakdown = Array.from(categoryCounts, ([name, count], index) => ({
-    name, count, percentage: files.length ? Math.round(count / files.length * 100) : 0, color: categoryColors[index % categoryColors.length]
+    name, count, percentage: archivedTransactions.length ? Math.round(count / archivedTransactions.length * 100) : 0, color: categoryColors[index % categoryColors.length]
   }));
   const transactionCounts = new Map<string, number>();
   files.forEach(file => transactionCounts.set(file.transactionType, (transactionCounts.get(file.transactionType) || 0) + 1));
@@ -72,9 +76,43 @@ export const DashboardView: React.FC = () => {
   return (
     <>
       <div className="space-y-6 pb-10">
-      {/* 1. Top 5 KPI Summary Cards - Responsive Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 sm:gap-5">
-        {/* KPI 1: Archived */}
+      {/* 1. Top 6 KPI Summary Cards - Responsive Grid (6-up on desktop) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 sm:gap-5">
+        {/* KPI 1: ALL TRANSACTIONS (always the FIRST card, far left of ARCHIVED) */}
+        <button
+          onClick={() => openDrillDown('allTransactions')}
+          className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-[#0A5C1D] transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0A5C1D] focus:border-transparent group"
+          aria-label={`View all ${kpiMetrics.allTransactions} transactions from pre-print to archive`}
+        >
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="font-heading text-xs font-bold uppercase tracking-wider text-slate-500">
+                ALL TRANSACTIONS
+              </div>
+              <div className="text-3xl font-heading font-black tracking-tight text-slate-900 mt-1">
+                {kpiMetrics.allTransactions.toLocaleString()}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                All files from pre-print to archive
+              </div>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-[#0A5C1D]/10 text-[#0A5C1D] flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform">
+              <Layers className="w-5 h-5" />
+            </div>
+          </div>
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-[#0A5C1D] bg-[#A8E0A8]/40">
+              <TrendingUp className="w-3.5 h-3.5 mr-1" />
+              {kpiMetrics.allTransactionsDelta}
+            </span>
+            <span className="flex items-center space-x-1 text-slate-400 group-hover:text-[#0A5C1D] transition-colors">
+              <span className="text-[11px]">View all</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </div>
+        </button>
+
+        {/* KPI 2: Archived */}
         <button
           onClick={() => openDrillDown('archived')}
           className="bg-white rounded-xl p-5 shadow-sm border border-slate-200 hover:shadow-md hover:border-emerald-200 transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent group"
@@ -448,10 +486,10 @@ export const DashboardView: React.FC = () => {
               {/* Center Stat */}
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
                 <div className="text-2xl font-heading font-black text-slate-900">
-                  {hoveredSlice ? `${hoveredSlice.percentage}%` : files.length.toLocaleString()}
+                  {hoveredSlice ? `${hoveredSlice.percentage}%` : archivedTransactions.length.toLocaleString()}
                 </div>
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  {hoveredSlice ? hoveredSlice.name : 'TOTAL FILES'}
+                  {hoveredSlice ? hoveredSlice.name : 'ARCHIVED FILES'}
                 </div>
               </div>
             </div>

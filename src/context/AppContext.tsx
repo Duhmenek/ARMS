@@ -13,6 +13,7 @@ import {
   BorrowRequest,
   StorageLocationOption
 } from '../types';
+import { buildAllTransactions, countByStage, TransactionStage, UnifiedTransaction } from '../utils/transactions';
 
 interface AppContextType {
   currentUser: User | null;
@@ -55,7 +56,11 @@ interface AppContextType {
   addDailyLog: (data: Omit<DailyLogCount, 'id' | 'submittedAt'>) => Promise<void>;
   activities: ActivityItem[];
   activeUsers: ActiveUserPresence[];
+  /** Unified, deduplicated document list (log entries + records) with lifecycle stages. */
+  allTransactions: UnifiedTransaction[];
   kpiMetrics: {
+    allTransactions: number;
+    allTransactionsDelta: string;
     transactions: number;
     pendingForPosting: number;
     pendingForArchive: number;
@@ -154,6 +159,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [activeUsers, setActiveUsers] = useState<ActiveUserPresence[]>([]);
   const visibleStateRef = useRef(true); // Controls whether UI updates apply (paused when tab hidden)
+  // Flips true after the first applyData(), so the cache-sync effect below can
+  // never clobber a valid localStorage cache with empty initial state arrays.
+  const hydratedRef = useRef(false);
 
   const clearAuthError = () => setAuthError(null);
   const showToast = (message: string) => {
@@ -173,6 +181,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLogEntries(data.logEntries || []);
     setActivities(data.activities || []);
     setActiveUsers(data.activeUsers || []);
+    hydratedRef.current = true;
     // Cache in localStorage for instant page load
     if (useCache) writeCachedData(data);
   };
@@ -472,6 +481,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLogEntries((prev) => prev.map((e) => (e.id === id ? { ...e, status: 'Archived' as const } : e)));
 
     const saved = await api<LogEntry>(`/private/log-entries/${encodeURIComponent(id)}/archive`, json('POST', completion));
+
+    // The backend creates/updates the physical records row (arms_ref = unique
+    // code, archive_status "Archived") during archiving. Mirror it optimistically
+    // so the ARCHIVED box, FIND FILE badge, and ALL TRANSACTIONS update instantly
+    // instead of waiting for the next poll.
+    const assignedLocation = storageLocations.find((loc) => loc.id === completion.locationId);
+    const optimisticRecord = {
+      id: `archive-${saved.id}-${Date.now()}`,
+      armsRef: saved.uniqueCode,
+      transactionType: saved.transactionType,
+      materialNumber: saved.materialNumber || '',
+      materialDescription: saved.materialDescription || '',
+      grDate: saved.date || '',
+      materialDoc: saved.materialDoc || saved.drInvNumber || '',
+      deliveryPo: saved.po || '',
+      vamNumber: saved.vamNumber || '',
+      plateNumber: saved.plateNumber || '',
+      numPackages: 0,
+      encoder: currentUser?.name || '',
+      checker: '',
+      location: {
+        id: assignedLocation?.id || '',
+        zone: assignedLocation?.zone || '',
+        shelf: assignedLocation?.shelf || '',
+        folder: assignedLocation?.folder || '',
+        code: assignedLocation ? `${assignedLocation.zone}-${assignedLocation.shelf}-${assignedLocation.folder}` : '',
+        trackType: saved.transactionType,
+      },
+      retentionDate: '',
+      retentionStatus: 'Active' as const,
+      remarks: saved.remarks || '',
+      lineItems: [],
+      status: 'Available' as const,
+      archiveStatus: 'Archived',
+      archiveYear: completion.archiveYear,
+      archiveMonth: completion.archiveMonth,
+      archiveWeek: completion.archiveWeek,
+      physicalStatus: 'Stored' as const,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      custodian: currentUser?.name || '',
+    } as unknown as FileRecord;
+
+    setFiles((prev) => (prev.some((f) => f.armsRef === saved.uniqueCode) ? prev : [optimisticRecord, ...prev]));
     setLogEntries((prev) => prev.filter((e) => e.id !== saved.id));
     showToast(`Authority to Receive ${saved.uniqueCode} archived`);
     return saved;
@@ -522,16 +575,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await api(`/private/notifications/${encodeURIComponent(id)}`, json('DELETE'));
   };
 
-  // KPI calculations (use current state values, no refresh for instant feedback)
-  const borrowed = files.filter((file) => file.status === 'Borrowed' || file.physicalStatus === 'Borrowed').length;
-  const pendingForPosting = logEntries.filter((entry) => entry.status === 'Pre-Print').length;
-  const pendingForArchive = logEntries.filter((entry) => entry.status === 'Posted').length;
-  const transactions = files.filter((file) => file.archiveStatus === 'Archived').length;
+  // Unified, deduplicated transaction list (log entries + records) with
+  // deterministic lifecycle stages. This is the SINGLE SOURCE OF TRUTH for
+  // every Dashboard KPI box, the ALL TRANSACTIONS panel, the FIND FILE badge,
+  // and the category charts — keeping them strictly in sync.
+  const allTransactions = buildAllTransactions(files, logEntries);
+  const stageCounts = countByStage(allTransactions);
+
   const kpiMetrics = {
-    transactions,
-    pendingForPosting,
-    pendingForArchive,
-    borrowed,
+    allTransactions: allTransactions.length,
+    allTransactionsDelta: 'Pre-print → Archive',
+    transactions: stageCounts.archived,
+    pendingForPosting: stageCounts.pending_posting,
+    pendingForArchive: stageCounts.pending_archive,
+    borrowed: stageCounts.borrowed,
     activeUsers: activeUsers.length,
     transactionsDelta: 'Live local data',
     pendingForPostingDelta: 'Live local data',
@@ -539,6 +596,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     borrowedDelta: 'Live local data',
     activeUsersDelta: `${activeUsers.length} online`,
   };
+
+  // Keep the localStorage stale-while-revalidate cache in lock-step with
+  // live state so any create, edit, post, BIN assignment, archive, borrow,
+  // return, or delete is reflected in the very next cold start without
+  // waiting for a server refresh.
+  useEffect(() => {
+    if (!currentUser || !hydratedRef.current) return;
+    writeCachedData({
+      user: currentUser,
+      records: files,
+      requests: borrowRequests,
+      notifications,
+      dailyLogs,
+      logEntries,
+      activities,
+      activeUsers,
+      storageLocations,
+    });
+  }, [currentUser, files, borrowRequests, notifications, dailyLogs, logEntries, activities, activeUsers, storageLocations]);
 
   const value: AppContextType = {
     currentUser,
@@ -581,6 +657,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addDailyLog,
     activities,
     activeUsers,
+    allTransactions,
     kpiMetrics,
     toastMessage,
     showToast,

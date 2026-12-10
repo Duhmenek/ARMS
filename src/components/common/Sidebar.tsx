@@ -22,7 +22,8 @@ export const Sidebar: React.FC = () => {
     currentUser,
     sidebarOpen,
     setSidebarOpen,
-    files
+    files,
+    kpiMetrics
   } = useApp();
 
   const navItems = [
@@ -42,7 +43,9 @@ export const Sidebar: React.FC = () => {
       id: 'findfile',
       label: 'FIND FILE',
       icon: Search,
-      badge: `${files.length}`
+      // Archived-stage count from the unified transaction list — always
+      // identical to the Dashboard ARCHIVED box.
+      badge: `${kpiMetrics.transactions}`
     },
     {
       id: 'notifications',
