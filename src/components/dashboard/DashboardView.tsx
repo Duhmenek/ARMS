@@ -76,8 +76,8 @@ export const DashboardView: React.FC = () => {
   return (
     <>
       <div className="space-y-6 pb-10">
-      {/* 1. Top 6 KPI Summary Cards - Responsive Grid (6-up on desktop) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 sm:gap-5">
+      {/* 1. Top 6 KPI Summary Cards - Responsive Grid (3-up on desktop, 2 rows total) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
         {/* KPI 1: ALL TRANSACTIONS (always the FIRST card, far left of ARCHIVED) */}
         <button
           onClick={() => openDrillDown('allTransactions')}
@@ -100,7 +100,7 @@ export const DashboardView: React.FC = () => {
               <Layers className="w-5 h-5" />
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs whitespace-nowrap">
             <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-[#0A5C1D] bg-[#A8E0A8]/40">
               <TrendingUp className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.allTransactionsDelta}
@@ -134,7 +134,7 @@ export const DashboardView: React.FC = () => {
               <FileText className="w-5 h-5" />
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs whitespace-nowrap">
             <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-emerald-700 bg-emerald-50">
               <TrendingUp className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.transactionsDelta}
@@ -168,7 +168,7 @@ export const DashboardView: React.FC = () => {
               <FileText className="w-5 h-5" />
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs whitespace-nowrap">
             <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-blue-700 bg-blue-50">
               <TrendingUp className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.pendingForPostingDelta}
@@ -202,7 +202,7 @@ export const DashboardView: React.FC = () => {
               <FolderMinus className="w-5 h-5" />
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs whitespace-nowrap">
             <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-purple-700 bg-purple-50">
               <ArrowUpRight className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.pendingForArchiveDelta}
@@ -236,7 +236,7 @@ export const DashboardView: React.FC = () => {
               <FolderMinus className="w-5 h-5" />
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs whitespace-nowrap">
             <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-rose-700 bg-rose-50">
               <TrendingUp className="w-3.5 h-3.5 mr-1" />
               {kpiMetrics.borrowedDelta}
@@ -270,7 +270,7 @@ export const DashboardView: React.FC = () => {
               <Users className="w-5 h-5" />
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs whitespace-nowrap">
             <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold text-emerald-800 bg-emerald-50">
               <Radio className="w-3 h-3 mr-1 text-emerald-600 animate-pulse" />
               {kpiMetrics.activeUsersDelta}
