@@ -211,7 +211,9 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Partial<LogEntryCompletionInput>>({});
   const [printing, setPrinting] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [saveSuccess, setSaveSuccess] = useState('');
 
   useEffect(() => {
     if (initialEntry) {
@@ -219,6 +221,7 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
       setDraft({});
       setEditing(false);
       setSaveError('');
+      setSaveSuccess('');
     } else {
       setCurrentEntry(null);
     }
@@ -328,7 +331,8 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
   });
 
   const handleSave = async () => {
-    if (!currentEntry) return;
+    if (!currentEntry || saving) return;
+    setSaving(true);
     const completionInput = {
       ...currentEntry,
       uniqueCode: currentEntry.uniqueCode,
@@ -341,9 +345,13 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
         await onSave?.(completionInput);
       }
       setSaveError('');
+      setSaveSuccess('Saved');
       setEditing(false);
     } catch (error) {
+      setSaveSuccess('');
       setSaveError(error instanceof Error ? error.message : 'Save failed');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -1104,18 +1112,19 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
         {editing ? (
           <>
             {saveError && <span className='max-w-[320px] self-center rounded bg-red-100 px-3 py-2 text-xs font-bold text-red-700'>{saveError}</span>}
-            <button onClick={handleSave} className='px-4 py-2 bg-[#0A5C1D] text-white text-sm font-bold rounded shadow hover:bg-[#084a18] transition flex items-center gap-2'>
-              <Save className='w-4 h-4' /> Save
+            <button onClick={handleSave} disabled={saving} className='px-4 py-2 bg-[#0A5C1D] text-white text-sm font-bold rounded shadow hover:bg-[#084a18] transition flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed'>
+              <Save className='w-4 h-4' /> {saving ? 'Saving...' : 'Save'}
             </button>
-            <button onClick={() => { setEditing(false); setSaveError(''); }} className='px-4 py-2 bg-slate-200 text-slate-900 text-sm font-bold rounded shadow hover:bg-slate-300 transition'>Cancel</button>
+            <button onClick={() => { setEditing(false); setSaveError(''); }} disabled={saving} className='px-4 py-2 bg-slate-200 text-slate-900 text-sm font-bold rounded shadow hover:bg-slate-300 transition disabled:opacity-60'>Cancel</button>
           </>
         ) : (
           <>
+            {saveSuccess && <span className='max-w-[320px] self-center rounded bg-green-100 px-3 py-2 text-xs font-bold text-green-700'>{saveSuccess}</span>}
             <button onClick={handlePrint} disabled={printing} className='px-4 py-2 bg-[#0A5C1D] text-white text-sm font-bold rounded shadow hover:bg-[#084a18] transition flex items-center gap-2'>
               <Printer className='w-4 h-4' />
               {printing ? 'Printing...' : 'Print'}
             </button>
-            <button onClick={() => { setDraft(buildDraft(currentEntry)); setSaveError(''); setEditing(true); }} className='px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded shadow hover:bg-slate-800 transition flex items-center gap-2'>
+            <button onClick={() => { setDraft(buildDraft(currentEntry)); setSaveError(''); setSaveSuccess(''); setEditing(true); }} className='px-4 py-2 bg-slate-900 text-white text-sm font-bold rounded shadow hover:bg-slate-800 transition flex items-center gap-2'>
               <Pencil className='w-4 h-4' /> Edit
             </button>
             <button onClick={onClose} className='px-4 py-2 bg-slate-200 text-slate-900 text-sm font-bold rounded shadow hover:bg-slate-300 transition flex items-center gap-2'>

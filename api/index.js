@@ -108,7 +108,7 @@ async function handleLogin(req, res) {
       id: uuid(), user_id: user.id, token_hash: hashToken(token), expires_at: expires, last_seen_at: nowStamp(),
     }));
     res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${isSecureRequest(req) ? '; Secure' : ''}`);
-    await addActivity(userView(user), 'login', 'User signed in', `${user.full_name} signed in to the local archive portal`);
+    addActivity(userView(user), 'login', 'User signed in', `${user.full_name} signed in to the local archive portal`);
     json(res, 200, { user: userView(user) });
   } catch (error) {
     console.error('Login failed:', error?.stack || error);
@@ -224,7 +224,7 @@ export default async function handler(req, res) {
 
     // === Logout ===
     if (method === 'POST' && parts[0] === 'logout' && parts.length === 1) {
-      if (auth?.user) await addActivity(auth.user, 'logout', 'User signed out', `${auth.user.name} signed out of the local archive portal`);
+      if (auth?.user) addActivity(auth.user, 'logout', 'User signed out', `${auth.user.name} signed out of the local archive portal`);
       const token = readCookie(req);
       if (token) await run(sb.from('sessions').delete().eq('token_hash', hashToken(decodeURIComponent(token))));
       res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
@@ -280,7 +280,7 @@ export default async function handler(req, res) {
         const id = await saveRecord(body, auth.user);
         const row = await run(sb.from('records').select(recordSelect).eq('id', id).maybeSingle());
         const [saved] = await hydrateRecords([row]);
-        await addActivity(auth.user, 'upload', 'Record registered', `Registered ${saved.armsRef}`, saved.armsRef, 'Available');
+        addActivity(auth.user, 'upload', 'Record registered', `Registered ${saved.armsRef}`, saved.armsRef, 'Available');
         return json(res, 201, saved);
       } catch (e) { return json(res, e.status || 400, { error: e.message }); }
     }
@@ -326,7 +326,7 @@ export default async function handler(req, res) {
         borrow_request_id: id, borrower_name: `${input.givenName} ${input.familyName}`,
         designation: input.designation, purpose: input.purpose,
       }));
-      await addActivity(auth.user, 'borrow', 'Pull-Out Request Submitted', `Requested ${input.armsRef} for ${input.purpose} (${series})`, input.armsRef, 'Pending');
+      addActivity(auth.user, 'borrow', 'Pull-Out Request Submitted', `Requested ${input.armsRef} for ${input.purpose} (${series})`, input.armsRef, 'Pending');
       return json(res, 201, { transactionSeries: series, armsRef: input.armsRef });
     }
 
@@ -354,7 +354,7 @@ export default async function handler(req, res) {
       await run(sb.from('notifications').update({
         status, title, message: `${n.arms_ref} was ${status.toLowerCase()} by ${auth.user.name}.`, is_read: 1,
       }).eq('id', n.id));
-      await addActivity(auth.user, approved ? 'approval' : 'reject', title, `${auth.user.name} ${status.toLowerCase()} request for ${n.arms_ref}`, n.arms_ref, status);
+      addActivity(auth.user, approved ? 'approval' : 'reject', title, `${auth.user.name} ${status.toLowerCase()} request for ${n.arms_ref}`, n.arms_ref, status);
       return json(res, 200, { ok: true });
     }
 
@@ -374,7 +374,7 @@ export default async function handler(req, res) {
         message: `${record.arms_ref} was returned to ${slotPos}.`,
         arms_ref: record.arms_ref, status: 'System',
       }));
-      await addActivity(auth.user, 'return', 'File Returned to Archive', `${record.arms_ref} checked back into ${slotPos}`, record.arms_ref, 'Stored');
+      addActivity(auth.user, 'return', 'File Returned to Archive', `${record.arms_ref} checked back into ${slotPos}`, record.arms_ref, 'Stored');
       return json(res, 200, { ok: true });
     }
 
@@ -403,7 +403,7 @@ export default async function handler(req, res) {
         physical_status: 'Borrowed', physical_staff_name: staffName, physical_borrowed_at: borrowedAt,
         physical_returned_at: null, physical_borrow_notes: notes, updated_at: nowStamp(),
       }).eq('id', record.id));
-      await addActivity(auth.user, 'borrow', 'Physical File Marked Borrowed', `${record.arms_ref} marked borrowed by ${staffName} (${slotPos} locked)${notes ? ` · Notes: ${notes}` : ''}`, record.arms_ref, 'Borrowed');
+      addActivity(auth.user, 'borrow', 'Physical File Marked Borrowed', `${record.arms_ref} marked borrowed by ${staffName} (${slotPos} locked)${notes ? ` · Notes: ${notes}` : ''}`, record.arms_ref, 'Borrowed');
       const row = await run(sb.from('records').select(recordSelect).eq('id', record.id).maybeSingle());
       const [saved] = await hydrateRecords([row]);
       return json(res, 200, saved);
@@ -419,7 +419,7 @@ export default async function handler(req, res) {
       const returnedAt = new Date().toISOString();
       await run(sb.from('records').update({ status: 'Available', physical_status: 'Stored', physical_returned_at: returnedAt, updated_at: nowStamp() }).eq('id', record.id));
       await run(sb.from('borrow_requests').update({ status: 'Returned', updated_at: nowStamp() }).eq('arms_ref', record.arms_ref).eq('status', 'Approved'));
-      await addActivity(auth.user, 'return', 'Physical File Marked Returned', `${record.arms_ref} returned to ${slotPos} (was borrowed by ${record.physical_staff_name || 'staff'})`, record.arms_ref, 'Stored');
+      addActivity(auth.user, 'return', 'Physical File Marked Returned', `${record.arms_ref} returned to ${slotPos} (was borrowed by ${record.physical_staff_name || 'staff'})`, record.arms_ref, 'Stored');
       const row = await run(sb.from('records').select(recordSelect).eq('id', record.id).maybeSingle());
       const [saved] = await hydrateRecords([row]);
       return json(res, 200, saved);
@@ -435,7 +435,7 @@ export default async function handler(req, res) {
         rack_inspections: Number(d.rackInspections) || 0, mhe_pre_ops: Number(d.mhePreOps) || 0,
         submitted_by: auth.user.name, user_id: auth.user.id,
       }));
-      await addActivity(auth.user, 'log_count', 'Daily Log Count Recorded', `Shift counts logged: ${d.inbound} Inbound, ${d.outbound} Outbound, ${d.scrap} Scrap, ${d.inventory} Inventory`, null, 'Shift Log');
+      addActivity(auth.user, 'log_count', 'Daily Log Count Recorded', `Shift counts logged: ${d.inbound} Inbound, ${d.outbound} Outbound, ${d.scrap} Scrap, ${d.inventory} Inventory`, null, 'Shift Log');
       return json(res, 201, { id });
     }
 
@@ -532,7 +532,7 @@ export default async function handler(req, res) {
             created_by: auth.user.id,
           }));
         }
-        await addActivity(auth.user, 'log_entry', 'Pre-Print Log Entry Created', `Created ${transactionType} for ${uniqueCode}`, uniqueCode, 'Pre-Print');
+        addActivity(auth.user, 'log_entry', 'Pre-Print Log Entry Created', `Created ${transactionType} for ${uniqueCode}`, uniqueCode, 'Pre-Print');
         const row = await run(sb.from('log_entries').select('*, users(full_name)').eq('id', id).maybeSingle());
         return json(res, 201, mapLogEntry({ ...row, created_by_name: row.users?.full_name || '' }));
       } catch (error) {
@@ -741,7 +741,7 @@ export default async function handler(req, res) {
             }));
           }
         }
-        await addActivity(auth.user, 'log_entry', 'Authority to Receive Archived', `Completed and archived ${prior.unique_code} to ${formatSlotLabel(location, slot.year, slot.month, slot.week, slot.sequence)}`, prior.unique_code, 'Archived');
+        addActivity(auth.user, 'log_entry', 'Authority to Receive Archived', `Completed and archived ${prior.unique_code} to ${formatSlotLabel(location, slot.year, slot.month, slot.week, slot.sequence)}`, prior.unique_code, 'Archived');
         const row = await run(sb.from('log_entries').select('*, users(full_name)').eq('id', prior.id).maybeSingle());
         return json(res, 200, mapLogEntry({ ...row, created_by_name: row.users?.full_name || '' }));
       } catch (error) {

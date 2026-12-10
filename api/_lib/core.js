@@ -119,11 +119,15 @@ export function httpError(status, message) {
 // ---------------------------------------------------------------------------
 // Activity log
 // ---------------------------------------------------------------------------
-export async function addActivity(user, type, title, description, armsRef = null, badge = null) {
-  await run(sb.from('activity_logs').insert({
+/**
+ * Fire-and-forget activity logging — never blocks the API response.
+ * Errors are logged but never thrown to the caller.
+ */
+export function addActivity(user, type, title, description, armsRef = null, badge = null) {
+  run(sb.from('activity_logs').insert({
     id: uuid(), type, title, description, arms_ref: armsRef,
     user_name: user.name, user_email: user.email, user_id: user.id, status_badge: badge,
-  }));
+  })).catch(err => console.error('[activity-log] insert failed:', err.message));
 }
 
 // ---------------------------------------------------------------------------
