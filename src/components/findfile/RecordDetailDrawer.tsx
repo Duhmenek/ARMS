@@ -1,6 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { FileRecord, LogEntry } from '../../types';
+import StatusBadge from '../common/StatusBadge';
+import { RecordWorkflowStatus, NEXT_STATUSES, MISSING_BIN_MESSAGE } from '../../constants/recordStatus';
+import { errorMessage } from '../../services/api';
 import {
   X,
   MapPin,
@@ -14,8 +17,10 @@ import {
   Truck,
   Hash,
   AlertTriangle,
-  Printer
+  Printer,
+  ChevronDown
 } from 'lucide-react';
+import { StorageLocationSelect } from '../common/StorageLocationSelect';
 
 interface RecordDetailDrawerProps {
   record: FileRecord | null;
@@ -41,19 +46,25 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
   onOpenPhysicalBorrow,
   onPrintRecord
 }) => {
-  const { returnBorrowedFile, markPhysicalReturned } = useApp();
+  const { returnBorrowedFile, markPhysicalReturned, setRecordStatus, showToast, storageLocations } = useApp();
+  const [transitioning, setTransitioning] = useState(false);
+  const [selectedBinId, setSelectedBinId] = useState<string>('');
 
   if (!record) return null;
 
+  const currentWorkflow = (record.recordStatus || 'pending_posting') as RecordWorkflowStatus;
   const isBorrowed = record.physicalStatus === 'Borrowed' || record.status === 'Borrowed';
   const isPending = record.status === 'Pending';
 
-  const handleReturn = () => {
-    const returned = record.physicalStatus === 'Borrowed' ? markPhysicalReturned(record.id) : returnBorrowedFile(record.armsRef);
-    returned.then(onClose).catch(error => window.alert(error instanceof Error ? error.message : 'Could not mark file returned'));
-  };
-  const handleMarkBorrowed = () => {
-    onOpenPhysicalBorrow(record);
+  const handleStatusTransition = async (next: RecordWorkflowStatus, binId?: string) => {
+    setTransitioning(true);
+    try {
+      await setRecordStatus(record.id, next, binId);
+    } catch (e) {
+      showToast(errorMessage(e) || 'Transition failed');
+    } finally {
+      setTransitioning(false);
+    }
   };
 
   return (
@@ -88,24 +99,9 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
             </div>
 
             {/* Status Badge */}
-            <div>
-              {record.status === 'Available' && (
-                <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide bg-slate-200 text-slate-800">
-                  Available
-                </span>
-              )}
-              {record.status === 'Borrowed' && (
-                <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide bg-rose-100 text-rose-700 animate-pulse">
-                  Borrowed
-                </span>
-              )}
-              {record.status === 'Pending' && (
-                <span className="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide bg-amber-100 text-amber-800">
-                  Pending Approval
-                </span>
-              )}
-              <span className={`ml-2 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${isBorrowed?'bg-rose-100 text-rose-700':'bg-emerald-100 text-emerald-800'}`}>{record.physicalStatus || (record.status==='Borrowed'?'Borrowed':'Stored')}</span>
-              {record.physicalBorrowedAt && <p className="mt-1 text-right text-[10px] text-slate-500">{record.physicalStaffName} · Borrowed {formatTimestamp(record.physicalBorrowedAt)}{record.physicalReturnedAt?` · Returned ${formatTimestamp(record.physicalReturnedAt)}`:''}</p>}
+            <div className="flex flex-col items-end gap-2">
+              <StatusBadge status={currentWorkflow} />
+              {record.physicalBorrowedAt && <p className="text-[10px] text-slate-500">{record.physicalStaffName} · Borrowed {formatTimestamp(record.physicalBorrowedAt)}</p>}
             </div>
           </div>
 
@@ -284,31 +280,26 @@ export const RecordDetailDrawer: React.FC<RecordDetailDrawerProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="p-6 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
-          <button
-            onClick={onClose}
-            className="px-4 py-2.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-100"
-          >
-            Close
-          </button>
-
-          {/* Action based on status */}
-          {isBorrowed ? (
-            <button
-              onClick={handleReturn}
-              className="px-5 py-2.5 rounded-lg bg-[#0A5C1D] hover:bg-[#147426] text-white text-xs font-bold uppercase tracking-wider flex items-center space-x-2 transition-colors shadow-sm"
-            >
-              <RotateCcw className="w-4 h-4 text-[#A8E0A8]" />
-              <span>Mark as Returned</span>
-            </button>
-          ) : isPending ? (
-            <span className="text-xs text-amber-700 font-semibold px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200">
-              Pending Management Review
-            </span>
-          ) : (
-            <div className="flex gap-2">
-              <button onClick={handleMarkBorrowed} className="rounded-lg bg-rose-700 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-rose-800">Mark as Borrowed</button>
-              <button onClick={() => { onClose(); onRequestBorrow(record); }} className="flex items-center space-x-2 rounded-lg bg-[#222222] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-black"><FolderMinus className="w-4 h-4 text-[#A8E0A8]" /><span>Requisition / Pull Out</span></button>
+        <div className="p-6 bg-slate-50 border-t border-slate-200">
+          <div className="flex items-center justify-between mb-4">
+            <button onClick={onClose} className="px-4 py-2.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-100">Close</button>
+            <div className="flex flex-wrap gap-2 justify-end">
+              {NEXT_STATUSES[currentWorkflow]?.map((next: RecordWorkflowStatus) => (
+                <button
+                  key={next}
+                  onClick={() => handleStatusTransition(next, next === 'archived' ? (record.location?.id || selectedBinId) : undefined)}
+                  disabled={transitioning || (next === 'archived' && !record.location?.id && !selectedBinId)}
+                  className="px-3 py-1.5 rounded-lg bg-[#0A5C1D] text-white text-[10px] font-bold uppercase hover:bg-[#147426] disabled:opacity-50"
+                >
+                  Mark as {next.replace('_', ' ')}
+                </button>
+              ))}
+            </div>
+          </div>
+          
+          {(currentWorkflow === 'pending_posting' || currentWorkflow === 'pending_archive') && !record.location?.id && (
+            <div className="flex items-center gap-2 border-t border-slate-200 pt-4">
+              <StorageLocationSelect value={selectedBinId} onChange={setSelectedBinId} label="Assign BIN" className="flex-1" />
             </div>
           )}
         </div>

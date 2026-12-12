@@ -1,4 +1,11 @@
 import { FileRecord, LogEntry, TransactionType } from '../types';
+import { RecordWorkflowStatus, RECORD_STATUSES } from '../constants/recordStatus';
+
+/** Best-effort normalization of a raw record_status value to the enum. */
+const normalizeWorkflowStatus = (value?: string | null): RecordWorkflowStatus | null => {
+  const key = String(value ?? '').trim().toLowerCase() as RecordWorkflowStatus;
+  return (RECORD_STATUSES as string[]).includes(key) ? key : null;
+};
 
 /**
  * Deterministic lifecycle stages shared by the Dashboard KPI boxes, the
@@ -64,13 +71,23 @@ const isArchivedFile = (record: FileRecord): boolean => eq(record.archiveStatus,
 
 const recordStage = (record: FileRecord): TransactionStage => {
   if (isBorrowedFile(record)) return 'borrowed';
-  if (isArchivedFile(record)) return 'archived';
+  // Explicit workflow status wins when present (kept in sync by the status
+  // endpoints); a physical file awaiting filing still surfaces as
+  // pending_archive regardless of a pending_posting marker.
+  const explicit = normalizeWorkflowStatus(record.recordStatus);
+  if (explicit === 'borrowed') return 'borrowed';
+  if (explicit === 'archived') return 'archived';
+  if (explicit === 'pending_archive' || explicit === 'pending_posting') return 'pending_archive';
   // Registered file that never went through the log-entry archive flow yet:
   // it is a physical document awaiting filing.
+  if (isArchivedFile(record)) return 'archived';
   return 'pending_archive';
 };
 
 const entryStage = (entry: LogEntry): TransactionStage => {
+  // Explicit workflow status wins when present (pending_archive -> archived ⇄ borrowed).
+  const explicit = normalizeWorkflowStatus(entry.recordStatus);
+  if (explicit) return explicit;
   if (eq(entry.status, 'pre-print')) return 'pending_posting';
   if (eq(entry.status, 'posted')) return 'pending_archive';
   // 'Archived' (or unknown legacy values) left the posting flow — physically filed.

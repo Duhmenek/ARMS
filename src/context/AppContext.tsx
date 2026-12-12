@@ -14,6 +14,7 @@ import {
   StorageLocationOption
 } from '../types';
 import { buildAllTransactions, countByStage, TransactionStage, UnifiedTransaction } from '../utils/transactions';
+import { RecordWorkflowStatus, canTransitionStatus, deriveWorkflowStatus, MISSING_BIN_MESSAGE } from '../constants/recordStatus';
 
 interface AppContextType {
   currentUser: User | null;
@@ -44,6 +45,10 @@ interface AppContextType {
   logEntries: LogEntry[];
   createLogEntry: (entry: LogEntryCreateInput) => Promise<LogEntry>;
   archiveLogEntry: (id: string, completion: LogEntryCompletionInput) => Promise<LogEntry>;
+  /** Lifecycle transition for a log entry (pending_archive | archived | borrowed). */
+  setLogEntryStatus: (id: string, status: RecordWorkflowStatus, binId?: string | null, reason?: string) => Promise<LogEntry>;
+  /** Lifecycle transition for a file record (pending_archive | archived | borrowed). */
+  setRecordStatus: (id: string, status: RecordWorkflowStatus, binId?: string | null, reason?: string) => Promise<FileRecord>;
   approveBorrowRequest: (notificationId: string) => Promise<void>;
   rejectBorrowRequest: (notificationId: string) => Promise<void>;
   notifications: NotificationItem[];
@@ -617,6 +622,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return saved;
   };
 
+  // ---------------------------------------------------------------------------
+  // Record status workflow (pending_posting -> pending_archive -> archived <-> borrowed)
+  // Client-side guard mirrors the DB trigger / API validation so an illegal move
+  // (or archiving without a designated BIN) is rejected before the request.
+  // ---------------------------------------------------------------------------
+  const guardStatusTransition = (fromStatus: RecordWorkflowStatus | null | undefined, toStatus: RecordWorkflowStatus, binId?: string | null) => {
+    if (fromStatus && !canTransitionStatus(fromStatus, toStatus)) {
+      throw new Error(`Invalid status transition: ${fromStatus} -> ${toStatus}`);
+    }
+    if (toStatus === 'archived' && !binId) throw new Error(MISSING_BIN_MESSAGE);
+  };
+
+  const setLogEntryStatus = async (id: string, status: RecordWorkflowStatus, binId?: string | null, reason?: string): Promise<LogEntry> => {
+    const existing = logEntries.find((e) => e.id === id);
+    if (!existing) throw new Error('Log entry not found');
+    guardStatusTransition(deriveWorkflowStatus({ recordStatus: existing.recordStatus, status: existing.status }), status, binId ?? existing.locationId);
+
+    // Optimistic lifecycle + legacy mirror so the Dashboard/FIND FILE move now.
+    const optimisticStatus = status === 'pending_archive' ? 'Posted' as const : status === 'archived' ? 'Archived' as const : existing.status;
+    setLogEntries((prev) => prev.map((e) => (e.id === id ? { ...e, status: optimisticStatus, recordStatus: status, locationId: binId ?? e.locationId } : e)));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
+
+    try {
+      const saved = await api<LogEntry>(`/private/log-entries/${encodeURIComponent(id)}/status`, json('POST', { status, binId: binId ?? undefined, reason }));
+      setLogEntries((prev) => (prev.some((e) => e.id === saved.id) ? prev.map((e) => (e.id === saved.id ? saved : e)) : prev));
+      // When the lite archive path materializes the physical record server-side,
+      // the 15s poll + server response adoption reconciles the files list.
+      showToast(`Status updated: ${saved.uniqueCode || id} → ${status}`);
+      return saved;
+    } catch (error) {
+      // Roll back the optimistic toggle; surface the trigger/API message.
+      setLogEntries((prev) => prev.map((e) => (e.id === id ? existing : e)));
+      fetchVersionRef.current += 1;
+      throw error;
+    }
+  };
+
+  const setRecordStatus = async (id: string, status: RecordWorkflowStatus, binId?: string | null, reason?: string): Promise<FileRecord> => {
+    const existing = files.find((f) => f.id === id);
+    if (!existing) throw new Error('Record not found');
+    guardStatusTransition(deriveWorkflowStatus({ recordStatus: existing.recordStatus, status: existing.status, physicalStatus: existing.physicalStatus }), status, binId ?? existing.location?.id);
+
+    const optimisticStatus = status === 'borrowed' ? 'Borrowed' as const : existing.status;
+    setFiles((prev) => prev.map((f) => (f.id === id ? {
+      ...f,
+      status: optimisticStatus,
+      archiveStatus: status === 'archived' ? 'Archived' : f.archiveStatus,
+      recordStatus: status,
+    } : f)));
+    fetchVersionRef.current += 1; // invalidate in-flight polls
+
+    try {
+      const saved = await api<FileRecord>(`/private/records/${encodeURIComponent(id)}/status`, json('POST', { status, binId: binId ?? undefined, reason }));
+      setFiles((prev) => prev.map((f) => (f.id === saved.id ? saved : f)));
+      showToast(`Status updated: ${saved.armsRef || id} → ${status}`);
+      return saved;
+    } catch (error) {
+      setFiles((prev) => prev.map((f) => (f.id === id ? existing : f)));
+      fetchVersionRef.current += 1;
+      throw error;
+    }
+  };
+
   // Borrow request flows - NO refresh to keep it instant for long lists
   const submitBorrowRequest = async (params: {
     armsRef: string;
@@ -745,6 +813,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logEntries,
     createLogEntry,
     archiveLogEntry,
+    setLogEntryStatus,
+    setRecordStatus,
     deleteNotification,
     dailyLogs,
     addDailyLog,

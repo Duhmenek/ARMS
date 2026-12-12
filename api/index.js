@@ -14,6 +14,8 @@ import {
   recordSelect, hydrateRecords, recordView,
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
   formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId,
+  RECORD_STATUSES, legacyStatusToRecordStatus, assertRecordStatusTransition, weekTrackForDate,
+  supportsRecordStatus,
   applyNoStoreHeaders,
 } from './_lib/core.js';
 
@@ -354,6 +356,72 @@ export default async function handler(req, res) {
       return json(res, 200, { ok: true });
     }
 
+    // === Private: record-status workflow transition for a file record ===
+    // Body: { status: 'pending_archive'|'archived'|'borrowed', binId?, reason? }
+    // 'archived' requires a designated BIN (mirrors the DB trigger); when a BIN
+    // is posted the record is routed into its YY+WW week track (slot allocated).
+    if (method === 'POST' && parts[0] === 'private' && parts[1] === 'records' && parts[3] === 'status' && parts.length === 4) {
+      const row = await run(sb.from('records').select('*').eq('id', parts[2]).maybeSingle());
+      if (!row) return json(res, 404, { error: 'Record not found' });
+      const input = await readBody(req);
+      const toStatus = String(input?.status || '').trim();
+      const fromStatus = legacyStatusToRecordStatus(row);
+      let binId = normalizeBinId(input?.binId ?? input?.locationId) || row.location_id || null;
+      let bin = null;
+      if (binId) {
+        bin = await run(sb.from('storage_locations').select('*').eq('id', binId).maybeSingle());
+        if (!bin) binId = null;
+      }
+      if (!RECORD_STATUSES.includes(toStatus)) {
+        return json(res, 400, { error: `Invalid record status: ${toStatus || '(missing)'}` });
+      }
+      if (toStatus === 'borrowed' && row.physical_status === 'Borrowed') {
+        // Physical borrow already owns this state — nothing to transition.
+        return json(res, 400, { error: 'File is already borrowed' });
+      }
+      if (!await supportsRecordStatus()) {
+        return json(res, 503, { error: 'Record status workflow is not installed yet — run the 20261212_record_status_workflow migration.' });
+      }
+      try {
+        assertRecordStatusTransition(fromStatus, toStatus, Boolean(binId));
+      } catch (error) {
+        return json(res, error.status || 400, { error: error.message });
+      }
+      const stamp = nowStamp();
+      const statusPatch = { record_status: toStatus, status_updated_by: auth.user.name };
+      try {
+        if (toStatus === 'archived') {
+          const sameSlot = row.location_id === binId && row.archive_year && row.archive_month && row.archive_week && row.file_sequence;
+          const slot = sameSlot
+            ? { year: row.archive_year, month: row.archive_month, week: row.archive_week, sequence: row.file_sequence }
+            : await allocateMonthSlot(binId, row.id, weekTrackForDate(row.gr_date));
+          await run(sb.from('records').update({
+            ...statusPatch,
+            status: 'Available', archive_status: 'Archived',
+            location_id: binId, location_code: bin ? `${bin.zone}-${bin.shelf}-${bin.folder}` : '',
+            archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,
+            updated_at: stamp,
+          }).eq('id', row.id));
+          if (slot.year && slot.month) await refreshMonthBinStatus(binId, slot.year, slot.month, auth.user);
+          if (row.location_id && row.location_id !== binId) {
+            await refreshMonthBinStatus(row.location_id, row.archive_year, row.archive_month, auth.user);
+          }
+          addActivity(auth.user, 'archive', 'File Archived', `Archived ${row.arms_ref} to ${formatSlotLabel(bin, slot.year, slot.month, slot.week, slot.sequence)}`, row.arms_ref, 'Archived');
+        } else {
+          // pending_archive (post) / borrowed (pull-out) — legacy mirror keeps
+          // the existing consumers (FIND FILE badges, borrow checks) consistent.
+          const legacyPatch = toStatus === 'borrowed' ? { status: 'Borrowed' } : {};
+          await run(sb.from('records').update({ ...statusPatch, ...legacyPatch, updated_at: stamp }).eq('id', row.id));
+          addActivity(auth.user, 'status', 'File Status Updated', `${row.arms_ref} status set to ${toStatus}`, row.arms_ref, toStatus);
+        }
+        const fresh = await run(sb.from('records').select(recordSelect).eq('id', row.id).maybeSingle());
+        const [saved] = await hydrateRecords([fresh]);
+        return json(res, 200, saved);
+      } catch (error) {
+        return json(res, error.status || 400, { error: error.message });
+      }
+    }
+
     // === Private: borrow requests ===
     if (method === 'POST' && parts[0] === 'private' && parts[1] === 'borrow-requests' && parts.length === 2) {
       const body = await readBody(req);
@@ -399,9 +467,18 @@ export default async function handler(req, res) {
         approved_date: approved ? new Date().toISOString().slice(0, 10) : null,
         updated_at: nowStamp(),
       }).eq('id', n.borrow_request_id));
+      const recordRow = await run(sb.from('records').select('*').eq('arms_ref', n.arms_ref).maybeSingle());
+      const workflowOn = await supportsRecordStatus();
       const recordPayload = approved
-        ? { status: 'Borrowed', physical_status: 'Borrowed', physical_staff_name: n.borrower_name, physical_borrowed_at: nowStamp(), updated_at: nowStamp() }
-        : { status: 'Available', physical_status: 'Stored', physical_returned_at: nowStamp(), updated_at: nowStamp() };
+        ? {
+            status: 'Borrowed', physical_status: 'Borrowed', physical_staff_name: n.borrower_name, physical_borrowed_at: nowStamp(), updated_at: nowStamp(),
+            // Workflow: archived -> borrowed when the file sits in the archived stage.
+            ...(workflowOn && recordRow && legacyStatusToRecordStatus(recordRow) === 'archived' ? { record_status: 'borrowed', status_updated_by: auth.user.name } : {}),
+          }
+        : {
+            status: 'Available', physical_status: 'Stored', physical_returned_at: nowStamp(), updated_at: nowStamp(),
+            ...(workflowOn && recordRow && legacyStatusToRecordStatus(recordRow) === 'borrowed' && recordRow.location_id ? { record_status: 'archived', status_updated_by: auth.user.name } : {}),
+          };
       await run(sb.from('records').update(recordPayload).eq('arms_ref', n.arms_ref));
       await run(sb.from('notifications').update({
         status, title, message: `${n.arms_ref} was ${status.toLowerCase()} by ${auth.user.name}.`, is_read: 1,
@@ -419,7 +496,12 @@ export default async function handler(req, res) {
         : null;
       const slotPos = formatSlotLabel(location, record.archive_year, record.archive_month, record.archive_week, record.file_sequence);
       const returnedAt = new Date().toISOString();
-      await run(sb.from('records').update({ status: 'Available', physical_status: 'Stored', physical_returned_at: returnedAt, updated_at: nowStamp() }).eq('id', record.id));
+      const workflowOn = await supportsRecordStatus();
+      await run(sb.from('records').update({
+        status: 'Available', physical_status: 'Stored', physical_returned_at: returnedAt, updated_at: nowStamp(),
+        // Workflow: borrowed -> archived (BIN retained on the row satisfies the trigger).
+        ...(workflowOn && legacyStatusToRecordStatus(record) === 'borrowed' && record.location_id ? { record_status: 'archived', status_updated_by: auth.user.name } : {}),
+      }).eq('id', record.id));
       await run(sb.from('borrow_requests').update({ status: 'Returned', updated_at: nowStamp() }).eq('arms_ref', record.arms_ref).eq('status', 'Approved'));
       await run(sb.from('notifications').insert({
         id: uuid(), title: 'File Check-In Completed',
@@ -451,9 +533,12 @@ export default async function handler(req, res) {
         ? await run(sb.from('storage_locations').select('zone,shelf,folder,track_type').eq('id', record.location_id).maybeSingle())
         : null;
       const slotPos = formatSlotLabel(location, record.archive_year, record.archive_month, record.archive_week, record.file_sequence);
+      const workflowOn = await supportsRecordStatus();
       await run(sb.from('records').update({
         physical_status: 'Borrowed', physical_staff_name: staffName, physical_borrowed_at: borrowedAt,
         physical_returned_at: null, physical_borrow_notes: notes, updated_at: nowStamp(),
+        // Workflow: archived -> borrowed when the file sits in the archived stage.
+        ...(workflowOn && legacyStatusToRecordStatus(record) === 'archived' ? { record_status: 'borrowed', status_updated_by: auth.user.name } : {}),
       }).eq('id', record.id));
       addActivity(auth.user, 'borrow', 'Physical File Marked Borrowed', `${record.arms_ref} marked borrowed by ${staffName} (${slotPos} locked)${notes ? ` · Notes: ${notes}` : ''}`, record.arms_ref, 'Borrowed');
       const row = await run(sb.from('records').select(recordSelect).eq('id', record.id).maybeSingle());
@@ -469,7 +554,12 @@ export default async function handler(req, res) {
         : null;
       const slotPos = formatSlotLabel(location, record.archive_year, record.archive_month, record.archive_week, record.file_sequence);
       const returnedAt = new Date().toISOString();
-      await run(sb.from('records').update({ status: 'Available', physical_status: 'Stored', physical_returned_at: returnedAt, updated_at: nowStamp() }).eq('id', record.id));
+      const workflowOn = await supportsRecordStatus();
+      await run(sb.from('records').update({
+        status: 'Available', physical_status: 'Stored', physical_returned_at: returnedAt, updated_at: nowStamp(),
+        // Workflow: borrowed -> archived (BIN retained on the row satisfies the trigger).
+        ...(workflowOn && legacyStatusToRecordStatus(record) === 'borrowed' && record.location_id ? { record_status: 'archived', status_updated_by: auth.user.name } : {}),
+      }).eq('id', record.id));
       await run(sb.from('borrow_requests').update({ status: 'Returned', updated_at: nowStamp() }).eq('arms_ref', record.arms_ref).eq('status', 'Approved'));
       addActivity(auth.user, 'return', 'Physical File Marked Returned', `${record.arms_ref} returned to ${slotPos} (was borrowed by ${record.physical_staff_name || 'staff'})`, record.arms_ref, 'Stored');
       const row = await run(sb.from('records').select(recordSelect).eq('id', record.id).maybeSingle());
@@ -596,6 +686,95 @@ export default async function handler(req, res) {
     if (method === 'DELETE' && parts[0] === 'private' && parts[1] === 'log-entries' && parts.length === 3) {
       await run(sb.from('log_entries').delete().eq('id', parts[2]));
       return json(res, 200, { ok: true });
+    }
+
+    // === Private: record-status workflow transition for a log entry ===
+    // Body: { status: 'pending_archive'|'archived'|'borrowed', binId?, reason? }
+    // pending_archive posts the Pre-Print; archived performs the full archive
+    // (slot allocation + record upsert) — the compact path of the ATR endpoint
+    // below, which remains available for detailed completion forms.
+    if (method === 'POST' && parts[0] === 'private' && parts[1] === 'log-entries' && parts[3] === 'status' && parts.length === 4) {
+      const prior = await run(sb.from('log_entries').select('*').eq('id', parts[2]).maybeSingle());
+      if (!prior) return json(res, 404, { error: 'Log entry not found' });
+      const input = await readBody(req);
+      const toStatus = String(input?.status || '').trim();
+      const fromStatus = legacyStatusToRecordStatus(prior);
+      // Designated BIN: an explicitly posted BIN wins, otherwise keep the
+      // entry's existing assignment. A stale BIN id degrades to unassigned.
+      let binId = normalizeBinId(input?.binId ?? input?.locationId) || prior.storage_location_id || null;
+      let bin = null;
+      if (binId) {
+        bin = await run(sb.from('storage_locations').select('*').eq('id', binId).maybeSingle());
+        if (!bin) binId = null;
+      }
+      if (!RECORD_STATUSES.includes(toStatus)) {
+        return json(res, 400, { error: `Invalid record status: ${toStatus || '(missing)'}` });
+      }
+      if (!await supportsRecordStatus()) {
+        return json(res, 503, { error: 'Record status workflow is not installed yet — run the 20261212_record_status_workflow migration.' });
+      }
+      try {
+        assertRecordStatusTransition(fromStatus, toStatus, Boolean(binId));
+      } catch (error) {
+        return json(res, error.status || 400, { error: error.message });
+      }
+      const stamp = nowStamp();
+      const statusPatch = { record_status: toStatus, status_updated_at: stamp, status_updated_by: auth.user.name };
+      try {
+        if (toStatus === 'pending_archive') {
+          // Post — keep the legacy status mirror in sync ('Pre-Print' → 'Posted').
+          const legacyPatch = prior.status === 'Pre-Print' ? { status: 'Posted' } : {};
+          await run(sb.from('log_entries').update({ ...statusPatch, ...legacyPatch }).eq('id', prior.id));
+          addActivity(auth.user, 'log_entry', 'Log Entry Posted', `${prior.unique_code} posted — pending for archive`, prior.unique_code, 'Posted');
+        } else if (toStatus === 'archived') {
+          const existingRecord = await run(sb.from('records').select('*').eq('arms_ref', prior.unique_code).maybeSingle());
+          const recordId = existingRecord?.id || uuid();
+          if (existingRecord?.physical_status === 'Borrowed') {
+            throw httpError(400, 'Return the borrowed file before archiving it');
+          }
+          const sameSlot = existingRecord && existingRecord.location_id === binId &&
+            existingRecord.archive_year && existingRecord.archive_month && existingRecord.archive_week && existingRecord.file_sequence;
+          const slot = sameSlot
+            ? { year: existingRecord.archive_year, month: existingRecord.archive_month, week: existingRecord.archive_week, sequence: existingRecord.file_sequence }
+            : await allocateMonthSlot(binId, recordId, weekTrackForDate(prior.gr_date));
+          await run(sb.from('log_entries').update({
+            ...statusPatch,
+            status: 'Archived', archived_at: stamp,
+            storage_location_id: binId,
+          }).eq('id', prior.id));
+          const recordPayload = {
+            transaction_type: prior.transaction_type,
+            material_doc: prior.material_document || prior.dr_inv_number,
+            delivery_po: prior.po, gr_date: prior.gr_date,
+            material_number: prior.material_number, material_description: prior.material_description,
+            vam_number: prior.vam_number, num_packages: 0,
+            operator: prior.operator, encoder: auth.user.name, plate_number: prior.plate_number,
+            remarks: prior.remarks || '', status: 'Available', archive_status: 'Archived',
+            assigned_custodian: auth.user.name, custodian: auth.user.name,
+            location_id: binId, location_code: bin ? `${bin.zone}-${bin.shelf}-${bin.folder}` : '',
+            archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,
+            record_status: 'archived', status_updated_by: auth.user.name,
+          };
+          if (existingRecord) {
+            await run(sb.from('records').update({ ...recordPayload, updated_at: stamp }).eq('id', recordId));
+          } else {
+            await run(sb.from('records').insert({ id: recordId, arms_ref: prior.unique_code, ...recordPayload }));
+          }
+          if (slot.year && slot.month) await refreshMonthBinStatus(binId, slot.year, slot.month, auth.user);
+          if (existingRecord?.location_id && (existingRecord.location_id !== binId || existingRecord.archive_year !== slot.year || existingRecord.archive_month !== slot.month)) {
+            await refreshMonthBinStatus(existingRecord.location_id, existingRecord.archive_year, existingRecord.archive_month, auth.user);
+          }
+          addActivity(auth.user, 'log_entry', 'Log Entry Archived', `Archived ${prior.unique_code} to ${formatSlotLabel(bin, slot.year, slot.month, slot.week, slot.sequence)}`, prior.unique_code, 'Archived');
+        } else {
+          // Generic transitions (e.g. archived -> borrowed) — legacy columns untouched.
+          await run(sb.from('log_entries').update(statusPatch).eq('id', prior.id));
+          addActivity(auth.user, 'log_entry', 'Log Entry Status Updated', `${prior.unique_code} status set to ${toStatus}`, prior.unique_code, toStatus);
+        }
+        const row = await run(sb.from('log_entries').select('*, users(full_name)').eq('id', prior.id).maybeSingle());
+        return json(res, 200, mapLogEntry({ ...row, created_by_name: row.users?.full_name || '' }));
+      } catch (error) {
+        return json(res, error.status || 400, { error: error.message });
+      }
     }
 
     // === Private: archive a log entry (Authority to Receive) ===
@@ -757,6 +936,20 @@ export default async function handler(req, res) {
           : sameSlot
             ? { year: existingRecord.archive_year, month: existingRecord.archive_month, week: existingRecord.archive_week, sequence: existingRecord.file_sequence }
             : await allocateMonthSlot(archiveLocationId, recordId, { year: reqYear, month: reqMonth, week: reqWeek });
+        // Workflow mirror: an archived file with a designated BIN moves to the
+        // archived stage; a physically borrowed file keeps its current stage;
+        // an archive without a BIN stays pending (awaiting physical archiving).
+        const workflowOn = await supportsRecordStatus();
+        const workflowColumns = workflowOn
+          ? {
+              record_status: existingRecord?.physical_status === 'Borrowed'
+                ? (RECORD_STATUSES.includes(existingRecord.record_status) ? existingRecord.record_status : 'borrowed')
+                : archiveLocationId
+                  ? 'archived'
+                  : (existingRecord ? legacyStatusToRecordStatus(existingRecord) : 'pending_archive'),
+              status_updated_by: auth.user.name,
+            }
+          : {};
         const recordPayload = {
           transaction_type: prior.transaction_type,
           material_doc: prior.material_document || prior.dr_inv_number,
@@ -768,6 +961,7 @@ export default async function handler(req, res) {
           assigned_custodian: auth.user.name, custodian: auth.user.name,
           location_id: archiveLocationId, location_code: location ? `${location.zone}-${location.shelf}-${location.folder}` : '',
           archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,
+          ...workflowColumns,
         };
         if (existingRecord) {
           await run(sb.from('records').update({ ...recordPayload, updated_at: nowStamp() }).eq('id', recordId));
@@ -776,6 +970,11 @@ export default async function handler(req, res) {
           await run(sb.from('records').insert({ id: recordId, arms_ref: prior.unique_code, ...recordPayload }));
         }
         await run(sb.from('log_entries').update({ storage_location_id: archiveLocationId }).eq('id', prior.id));
+        // Workflow mirror: with a designated BIN the log entry's lifecycle stage
+        // becomes archived (the trigger validates the transition + BIN rule).
+        if (workflowOn && archiveLocationId) {
+          await run(sb.from('log_entries').update({ record_status: 'archived', status_updated_by: auth.user.name }).eq('id', prior.id));
+        }
         if (archiveLocationId && slot.year && slot.month) {
           await refreshMonthBinStatus(archiveLocationId, slot.year, slot.month, auth.user);
         }

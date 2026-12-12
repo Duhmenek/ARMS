@@ -78,6 +78,10 @@ export interface FileRecord {
   lineItems: LineItem[];
   status: RecordStatus;
   archiveStatus?: string;
+  /** Lifecycle status from the record_status enum (pending_posting → pending_archive → archived ⇄ borrowed). */
+  recordStatus?: 'pending_posting' | 'pending_archive' | 'archived' | 'borrowed';
+  statusUpdatedAt?: string;
+  statusUpdatedBy?: string;
   archiveYear?: number;
   archiveMonth?: number;
   archiveWeek?: number;
@@ -214,6 +218,10 @@ export interface LogEntry {
   breakdown: { left: LogEntryBreakdown; right: LogEntryBreakdown };
   remarks: string;
   status: 'Pre-Print' | 'Posted' | 'Archived';
+  /** Lifecycle status from the record_status enum (pending_posting → pending_archive → archived ⇄ borrowed). */
+  recordStatus?: 'pending_posting' | 'pending_archive' | 'archived' | 'borrowed';
+  statusUpdatedAt?: string;
+  statusUpdatedBy?: string;
   createdBy: string;
   createdAt: string;
   // Outbound-specific fields (ADSIA Activity Report ALI-LFS-OPS-25-008 REV 00)

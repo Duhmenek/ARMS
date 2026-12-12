@@ -140,6 +140,81 @@ export function httpError(status, message) {
 }
 
 // ---------------------------------------------------------------------------
+// Record status lifecycle (pending_posting -> pending_archive -> archived <-> borrowed)
+// Mirrors the Postgres trigger in supabase/migrations/20261212_record_status_workflow.sql.
+// ---------------------------------------------------------------------------
+export const RECORD_STATUSES = ['pending_posting', 'pending_archive', 'archived', 'borrowed'];
+const STATUS_TRANSITIONS = {
+  pending_posting: ['pending_archive', 'archived'],
+  pending_archive: ['archived'],
+  archived: ['borrowed'],
+  borrowed: ['archived'],
+};
+export const MISSING_BIN_MESSAGE = 'Cannot archive file: please assign a designated storage BIN first.';
+
+/** Maps the legacy text status columns onto the workflow status (defense-in-depth for rows predating the migration). */
+export function legacyStatusToRecordStatus(row) {
+  if (row.record_status && RECORD_STATUSES.includes(row.record_status)) return row.record_status;
+  if ((row.physical_status || row.status) === 'Borrowed') return 'borrowed';
+  const legacy = String(row.archive_status || row.status || '').trim().toLowerCase();
+  if (legacy === 'archived') return 'archived';
+  if (legacy === 'posted') return 'pending_archive';
+  return 'pending_posting';
+}
+
+/**
+ * Validates a lifecycle transition in JS before the DB trigger sees it.
+ * Archiving (moving into `archived`) always requires a designated BIN.
+ * Throws an httpError with trigger-style messages so callers can surface them.
+ */
+export function assertRecordStatusTransition(fromStatus, toStatus, binAssigned) {
+  const from = RECORD_STATUSES.includes(fromStatus) ? fromStatus : legacyStatusToRecordStatus({ status: fromStatus });
+  if (!RECORD_STATUSES.includes(toStatus)) throw httpError(400, `Invalid record status: ${toStatus}`);
+  if (from === toStatus) return; // no-op — nothing to validate
+  const allowed = STATUS_TRANSITIONS[from] || [];
+  if (!allowed.includes(toStatus)) throw httpError(400, `Invalid status transition: ${from} -> ${toStatus}`);
+  if (toStatus === 'archived' && !binAssigned) throw httpError(400, MISSING_BIN_MESSAGE);
+}
+
+/** Parses a client date (YYYY-MM-DD, MM/DD/YYYY, ISO) as an Asia/Manila local date. */
+export function parseEntryDate(value) {
+  const iso = String(value || '').trim();
+  if (!iso) return new Date();
+  const isoMatch = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+  const slash = iso.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (slash) return new Date(Number(slash[3]), Number(slash[1]) - 1, Number(slash[2]));
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+/** YY+WW week track of a document date — { year, month, week } for BIN slot allocation. */
+export function weekTrackForDate(value) {
+  const date = parseEntryDate(value);
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  return { year, month, week: getContinuousWeek(date, year, month) };
+}
+
+// Feature detection: the record_status workflow ships with migration
+// 20261212_record_status_workflow.sql. Until it is applied, every record_status
+// write must be skipped so the legacy features keep working unchanged.
+let recordStatusSupported = null; // null = unknown, then true/false (memoized)
+export async function supportsRecordStatus() {
+  if (recordStatusSupported !== null) return recordStatusSupported;
+  try {
+    const { error } = await sb.from('records').select('record_status').limit(1);
+    recordStatusSupported = !error;
+  } catch {
+    recordStatusSupported = false;
+  }
+  if (!recordStatusSupported) {
+    console.warn('[arms] record_status columns not found — run supabase/migrations/20261212_record_status_workflow.sql to enable the workflow.');
+  }
+  return recordStatusSupported;
+}
+
+// ---------------------------------------------------------------------------
 // Activity log
 // ---------------------------------------------------------------------------
 /**
@@ -236,7 +311,10 @@ export const mapLogEntry = row => {
     unloadingEnd: row.delivery_truck_unloading_end, dwellMinutes: row.delivery_truck_dwell_minutes,
     batchDetails: { left: normalizeRows('left'), right: normalizeRows('right') },
     breakdown: { left: normalizeBreakdown('left'), right: normalizeBreakdown('right') },
-    remarks: row.remarks || '', status: row.status || 'Pre-Print', createdBy: row.created_by_name || row.users?.full_name || '', createdAt: row.created_at,
+    remarks: row.remarks || '', status: row.status || 'Pre-Print',
+    recordStatus: row.record_status || undefined,
+    statusUpdatedAt: row.status_updated_at || undefined, statusUpdatedBy: row.status_updated_by || undefined,
+    createdBy: row.created_by_name || row.users?.full_name || '', createdAt: row.created_at,
     // Additional Outbound signatory fields
     preparedBy: row.prepared_by || '', approvedBy: row.approved_by || '',
     loadingTimeS: row.loading_time_s || '', loadingTimeF: row.loading_time_f || '',
@@ -294,6 +372,8 @@ export const recordView = (row, archivedMap = new Map()) => ({
   })(),
   status: row.status, custodian: row.custodian, assignedCustodian: row.assigned_custodian,
   archiveStatus: row.archive_status || '',
+  recordStatus: row.record_status || undefined,
+  statusUpdatedAt: row.status_updated_at || undefined, statusUpdatedBy: row.status_updated_by || undefined,
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
 
@@ -601,6 +681,13 @@ export async function saveRecord(input, user, id = uuid()) {
       ? { year: prior.archive_year, month: prior.archive_month, week: prior.archive_week, sequence: prior.file_sequence }
       : await allocateMonthSlot(locationId, id, { year: reqYear, month: reqMonth, week: reqWeek, sequence: reqSeq });
   const locationCode = location ? `${location.zone}-${location.shelf}-${location.folder}` : '';
+  // Workflow mirror: a record saved with a designated BIN sits in the archived
+  // stage; without one it stays pending for archive. A settled stage
+  // (archived/borrowed) is never regressed — the DB trigger validates moves.
+  const priorStage = prior ? legacyStatusToRecordStatus(prior) : null;
+  const settledStage = priorStage === 'borrowed' || priorStage === 'archived' ? priorStage : null;
+  const recordStatus = settledStage || (locationId ? 'archived' : 'pending_archive');
+  const workflowColumns = await supportsRecordStatus() ? { record_status: recordStatus, status_updated_by: user.name } : {};
   const payload = {
     arms_ref: input.armsRef, transaction_type: input.transactionType,
     material_doc: input.materialDoc || '', delivery_po: input.deliveryPo || '', gr_date: input.grDate || '',
@@ -615,6 +702,7 @@ export async function saveRecord(input, user, id = uuid()) {
     assigned_custodian: input.assignedCustodian || user.name,
     custodian: input.custodian || input.assignedCustodian || user.name,
     archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,
+    ...workflowColumns,
     updated_at: nowStamp(),
   };
   if (prior) {

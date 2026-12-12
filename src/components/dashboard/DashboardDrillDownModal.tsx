@@ -1,8 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { FileRecord, BorrowRequest, LogEntry, ActiveUserPresence, User } from '../../types';
-import { UnifiedTransaction, STAGE_META, STAGE_FILTERS, TransactionStage } from '../../utils/transactions';
-import { Search, X, Eye, Printer, Edit2, FolderOpen, Truck, FileText, Users, Layers, ArrowLeft } from 'lucide-react';
+import { UnifiedTransaction, STAGE_FILTERS, TransactionStage } from '../../utils/transactions';
+import StatusBadge from '../common/StatusBadge';
+import { RecordWorkflowStatus, MISSING_BIN_MESSAGE } from '../../constants/recordStatus';
+import { errorMessage } from '../../services/api';
+import { Search, X, Eye, Printer, Edit2, FolderOpen, Truck, FileText, Users, Layers, ArrowLeft, Archive } from 'lucide-react';
 
 type DrillDownCategory = 'allTransactions' | 'archived' | 'pendingForPosting' | 'pendingForArchive' | 'borrowed' | 'activeUsers';
 
@@ -80,17 +83,104 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
     activeUsers, 
     allTransactions,
     currentUser,
+    storageLocations,
     setActiveTab,
     updateFileRecord,
     archiveLogEntry,
     returnBorrowedFile,
     markPhysicalBorrowed,
+    setLogEntryStatus,
+    setRecordStatus,
+    showToast,
   } = useApp();
 
   const [activeCategory, setActiveCategory] = useState<DrillDownCategory>(initialCategory);
   const [stageFilter, setStageFilter] = useState<'all' | TransactionStage>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<any>(null);
+  // PENDING FOR ARCHIVE inline BIN choices keyed by transaction key, plus the
+  // busy flags that keep the per-row / section-level archive actions exclusive.
+  const [binSelections, setBinSelections] = useState<Record<string, string>>({});
+  const [busyRows, setBusyRows] = useState<Record<string, boolean>>({});
+  const [bulkArchiving, setBulkArchiving] = useState(false);
+
+  // Reset transient archive state whenever the modal opens or the section changes.
+  useEffect(() => {
+    setBinSelections({});
+    setBusyRows({});
+    setBulkArchiving(false);
+  }, [isOpen, initialCategory]);
+
+  // ---------------------------------------------------------------------
+  // PENDING FOR ARCHIVE workflow helpers
+  // ---------------------------------------------------------------------
+  /** Designated BIN id for a pending row: record's BIN, inline choice, or the log entry's saved BIN. */
+  const resolvedBinId = (t: UnifiedTransaction): string | null => {
+    if (t.record?.location?.id) return t.record.location.id;
+    const picked = binSelections[t.key];
+    if (picked) return picked;
+    const entryBin = t.logEntry?.locationId;
+    if (entryBin && storageLocations.some((l) => l.id === entryBin)) return entryBin;
+    return null;
+  };
+
+  /** Designated BIN label (zone-shelf-folder) for a pending row, or null. */
+  const resolvedBinLabel = (t: UnifiedTransaction): string | null => {
+    const id = resolvedBinId(t);
+    if (!id) return null;
+    const location = storageLocations.find((l) => l.id === id);
+    return location ? `${location.zone}-${location.shelf}-${location.folder}` : null;
+  };
+
+  const archiveRow = async (t: UnifiedTransaction) => {
+    const binId = resolvedBinId(t);
+    if (!binId) {
+      showToast(MISSING_BIN_MESSAGE);
+      return;
+    }
+    setBusyRows((prev) => ({ ...prev, [t.key]: true }));
+    try {
+      if (t.source === 'log' && t.logEntry) {
+        await setLogEntryStatus(t.logEntry.id, 'archived', binId);
+      } else if (t.record) {
+        await setRecordStatus(t.record.id, 'archived', binId);
+      }
+    } catch (error) {
+      showToast(errorMessage(error) || MISSING_BIN_MESSAGE);
+    } finally {
+      setBusyRows((prev) => ({ ...prev, [t.key]: false }));
+    }
+  };
+
+  /** Archives every pending row that already has a designated BIN; rows without one stay. */
+  const archiveAllWithBin = async () => {
+    const targets = (filteredData as UnifiedTransaction[]).filter((t) => resolvedBinId(t));
+    if (targets.length === 0) {
+      showToast(MISSING_BIN_MESSAGE);
+      return;
+    }
+    setBulkArchiving(true);
+    let archived = 0;
+    const failures: string[] = [];
+    for (const t of targets) {
+      try {
+        if (t.source === 'log' && t.logEntry) {
+          await setLogEntryStatus(t.logEntry.id, 'archived', resolvedBinId(t)!);
+        } else if (t.record) {
+          await setRecordStatus(t.record.id, 'archived', resolvedBinId(t)!);
+        }
+        archived += 1;
+      } catch (error) {
+        failures.push(`${t.uniqueCode}: ${errorMessage(error) || 'failed'}`);
+      }
+    }
+    setBulkArchiving(false);
+    showToast(
+      failures.length > 0
+        ? `Archived ${archived} of ${targets.length}. ${failures.slice(0, 3).join(' | ')}`
+        : `Archived ${archived} file${archived === 1 ? '' : 's'} into their designated BINs`
+    );
+  };
 
   // With the section switcher tabs removed, the ONLY way a category is selected
   // is the `initialCategory` prop passed by the clicked Dashboard KPI card.
@@ -221,9 +311,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   );
 
   const stageBadge = (t: UnifiedTransaction) => (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${STAGE_META[t.stage].badgeClass}`}>
-      {STAGE_META[t.stage].label}
-    </span>
+    <StatusBadge status={t.stage as RecordWorkflowStatus} title={t.statusText} />
   );
 
   const binCell = (binCode: string | null) => binCode ? (
@@ -298,20 +386,53 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
     </tr>
   );
 
-  const renderPendingForArchiveRow = (t: UnifiedTransaction) => (
-    <tr className="hover:bg-slate-50 transition-colors">
-      <td className="px-4 py-3 text-sm font-mono text-slate-700">{t.uniqueCode}</td>
-      <td className="px-4 py-3 text-sm text-slate-600">{transactionTypeBadge(t.transactionType)}</td>
-      <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{t.materialDescription || t.materialNumber || '—'}</td>
-      <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
-      <td className="px-4 py-3 text-sm">
-        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700">
-          Posted
-        </span>
-      </td>
-      <td className="px-4 py-3 text-sm">{actionButtons(t)}</td>
-    </tr>
-  );
+  const renderPendingForArchiveRow = (t: UnifiedTransaction) => {
+    const binId = resolvedBinId(t);
+    const busy = Boolean(busyRows[t.key]) || bulkArchiving;
+    return (
+      <tr className="hover:bg-slate-50 transition-colors">
+        <td className="px-4 py-3 text-sm font-mono text-slate-700">{t.uniqueCode}</td>
+        <td className="px-4 py-3 text-sm text-slate-600">{transactionTypeBadge(t.transactionType)}</td>
+        <td className="px-4 py-3 text-sm text-slate-900 max-w-xs truncate">{t.materialDescription || t.materialNumber || '—'}</td>
+        <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
+        <td className="px-4 py-3 text-sm"><StatusBadge status={t.stage as RecordWorkflowStatus} /></td>
+        <td className="px-4 py-3 text-sm">
+          {t.binCode || (binId && resolvedBinLabel(t)) ? (
+            <span className="font-mono text-slate-700">{t.binCode || resolvedBinLabel(t)}</span>
+          ) : (
+            <select
+              value={binSelections[t.key] || ''}
+              onChange={(e) => setBinSelections((prev) => ({ ...prev, [t.key]: e.target.value }))}
+              disabled={busy}
+              className="max-w-[11rem] px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-60"
+              title="Assign a designated storage BIN"
+            >
+              <option value="">Select BIN…</option>
+              {storageLocations.map((location) => (
+                <option key={location.id} value={location.id}>
+                  {location.zone}-{location.shelf}-{location.folder}
+                </option>
+              ))}
+            </select>
+          )}
+        </td>
+        <td className="px-4 py-3 text-sm">
+          <div className="flex items-center space-x-2">
+            {actionButtons(t)}
+            <button
+              onClick={() => archiveRow(t)}
+              disabled={busy || !binId}
+              title={binId ? 'Archive into the designated BIN' : MISSING_BIN_MESSAGE}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              {busy ? 'Archiving…' : 'Archive'}
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
 
   const renderBorrowedRow = (t: UnifiedTransaction) => (
     <tr className="hover:bg-slate-50 transition-colors">
@@ -422,6 +543,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Material / Details</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Date</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Status</th>
+            <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Designated BIN</th>
             <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Actions</th>
           </>
         );
@@ -453,6 +575,9 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   if (!isOpen) return null;
 
   const config = categoryConfig[activeCategory];
+  const columnCount = activeCategory === 'allTransactions' || activeCategory === 'pendingForArchive' || activeCategory === 'borrowed'
+    ? 7
+    : activeCategory === 'activeUsers' ? 5 : 6;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -487,6 +612,19 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             </div>
 
             <div className="flex items-center gap-3 w-full lg:w-auto flex-shrink-0">
+              {/* Section-level archive: files with a designated BIN can be filed
+                  in one pass; rows without a BIN stay pending. */}
+              {activeCategory === 'pendingForArchive' && (
+                <button
+                  onClick={archiveAllWithBin}
+                  disabled={bulkArchiving}
+                  title="Archive every file below that already has a designated storage BIN"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 transition-colors flex-shrink-0"
+                >
+                  <Archive className="w-4 h-4" />
+                  <span>{bulkArchiving ? 'Archiving…' : 'Archive with BIN'}</span>
+                </button>
+              )}
               {/* Search input scoped to this section only */}
               <div className="relative flex-1 lg:w-72 lg:flex-none">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -558,7 +696,7 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
                   renderRows()
                 ) : (
                   <tr>
-                    <td colSpan={activeCategory === 'allTransactions' ? 7 : 6} className="px-4 py-12 text-center">
+                    <td colSpan={columnCount} className="px-4 py-12 text-center">
                       <div className="flex flex-col items-center space-y-3 text-slate-400">
                         {config.icon}
                         <p className="text-sm font-medium text-slate-600">No {config.title.toLowerCase()} found</p>

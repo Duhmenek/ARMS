@@ -116,7 +116,9 @@ const mapLogEntry = row => {
     unloadingEnd:row.delivery_truck_unloading_end,dwellMinutes:row.delivery_truck_dwell_minutes,
     batchDetails:{left:normalizeRows("left"),right:normalizeRows("right")},
     breakdown:{left:normalizeBreakdown("left"),right:normalizeBreakdown("right")},
-    remarks:row.remarks||"",status:row.status||"Pre-Print",createdBy:row.created_by_name||"",createdAt:row.created_at,
+    remarks:row.remarks||"",status:row.status||"Pre-Print",
+    recordStatus:row.record_status||undefined,statusUpdatedAt:row.status_updated_at||undefined,statusUpdatedBy:row.status_updated_by||undefined,
+    createdBy:row.created_by_name||"",createdAt:row.created_at,
     // Additional Outbound signatory fields
     preparedBy:row.prepared_by||"",approvedBy:row.approved_by||"",
     loadingTimeS:row.loading_time_s||"",loadingTimeF:row.loading_time_f||"",
@@ -143,6 +145,7 @@ const recordView = row => ({
   borrowInfo: (()=>{const request=db.prepare("SELECT * FROM borrow_requests WHERE record_id=? AND status IN ('Approved','Returned') ORDER BY created_at DESC LIMIT 1").get(row.id);return request?{borrowerName:`${request.given_name} ${request.family_name}`,familyName:request.family_name,givenName:request.given_name,designation:request.designation,purpose:request.purpose,requestDate:request.request_date,approvedDate:request.approved_date||undefined,transactionSeries:request.transaction_series,approvedBy:request.approved_by||undefined}:undefined;})(),
   status: row.status, custodian: row.custodian, assignedCustodian: row.assigned_custodian,
   archiveStatus: row.archive_status || '',
+  recordStatus: row.record_status || undefined, statusUpdatedAt: row.status_updated_at || undefined, statusUpdatedBy: row.status_updated_by || undefined,
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const recordSelect = `SELECT r.*,l.id AS storage_location_id,l.zone,l.shelf,l.folder FROM records r LEFT JOIN storage_locations l ON l.id=r.location_id`;
@@ -240,6 +243,72 @@ function normalizeBinId(value) {
   const text = String(value ?? '').trim();
   if (!text || BIN_UNSET_VALUES.has(text.toLowerCase())) return null;
   return text;
+}
+
+// ---------------------------------------------------------------------------
+// Record status lifecycle (pending_posting -> pending_archive -> archived <-> borrowed)
+// Mirrors the Postgres trigger in supabase/migrations/20261212_record_status_workflow.sql
+// and the shared helpers in api/_lib/core.js. SQLite has no triggers, so the
+// transition rules are enforced here in JS.
+// ---------------------------------------------------------------------------
+const RECORD_STATUSES = ['pending_posting', 'pending_archive', 'archived', 'borrowed'];
+const STATUS_TRANSITIONS = {
+  pending_posting: ['pending_archive', 'archived'],
+  pending_archive: ['archived'],
+  archived: ['borrowed'],
+  borrowed: ['archived'],
+};
+const MISSING_BIN_MESSAGE = 'Cannot archive file: please assign a designated storage BIN first.';
+
+/** Maps the legacy text status columns onto the workflow status (defense-in-depth for rows predating the migration). */
+function legacyStatusToRecordStatus(row) {
+  if (row.record_status && RECORD_STATUSES.includes(row.record_status)) return row.record_status;
+  if ((row.physical_status || row.status) === 'Borrowed') return 'borrowed';
+  const legacy = String(row.archive_status || row.status || '').trim().toLowerCase();
+  if (legacy === 'archived') return 'archived';
+  if (legacy === 'posted') return 'pending_archive';
+  return 'pending_posting';
+}
+
+/**
+ * Validates a lifecycle transition in JS. Archiving (moving into `archived`)
+ * always requires a designated BIN. Throws an Error whose message mirrors the
+ * DB trigger so callers can surface it.
+ */
+function assertRecordStatusTransition(fromStatus, toStatus, binAssigned) {
+  const from = RECORD_STATUSES.includes(fromStatus) ? fromStatus : legacyStatusToRecordStatus({ status: fromStatus });
+  if (!RECORD_STATUSES.includes(toStatus)) throw new Error(`Invalid record status: ${toStatus}`);
+  if (from === toStatus) return; // no-op — nothing to validate
+  const allowed = STATUS_TRANSITIONS[from] || [];
+  if (!allowed.includes(toStatus)) throw new Error(`Invalid status transition: ${from} -> ${toStatus}`);
+  if (toStatus === 'archived' && !binAssigned) throw new Error(MISSING_BIN_MESSAGE);
+}
+
+/** Parses a client date (YYYY-MM-DD, MM/DD/YYYY, ISO) as an Asia/Manila local date. */
+function parseEntryDate(value) {
+  const iso = String(value || '').trim();
+  if (!iso) return new Date();
+  const isoMatch = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+  const slash = iso.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (slash) return new Date(Number(slash[3]), Number(slash[1]) - 1, Number(slash[2]));
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+/** YY+WW week track of a document date — { year, month, week } for BIN slot allocation. */
+function weekTrackForDate(value) {
+  const date = parseEntryDate(value);
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  return { year, month, week: getContinuousWeek(date, month) };
+}
+
+/** Writes the audit row consumed by the record_status_logs table (no triggers in SQLite). */
+function logRecordStatusChange(recordId, uniqueCode, oldStatus, newStatus, binId, changedBy, reason = null) {
+  if (oldStatus === newStatus) return; // mirror the PG trigger's WHEN (old IS DISTINCT FROM new)
+  db.prepare('INSERT INTO record_status_logs(record_id,unique_code,old_status,new_status,bin_id,changed_by,reason) VALUES(?,?,?,?,?,?,?)')
+    .run(recordId, uniqueCode || '', oldStatus, newStatus, binId, changedBy, reason);
 }
 
 const MAX_FILES_PER_WEEK = 140;
@@ -542,13 +611,21 @@ function saveRecord(input, user, id = uuid()) {
       ? { year: prior.archive_year, month: prior.archive_month, week: prior.archive_week, sequence: prior.file_sequence }
       : allocateMonthSlot(locationId, id, { year: reqYear, month: reqMonth, week: reqWeek, sequence: reqSeq });
   const locationCode = location ? `${location.zone}-${location.shelf}-${location.folder}` : '';
-  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.materialDescription || '',input.vendorSiteNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId||null,locationCode,input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name,slot.year,slot.month,slot.week,slot.sequence];
+  // Workflow mirror: a record saved with a designated BIN sits in the archived
+  // stage; without one it stays pending for archive. A settled stage
+  // (archived/borrowed) is never regressed — the status routes validate moves.
+  const priorStage = prior ? legacyStatusToRecordStatus(prior) : null;
+  const settledStage = priorStage === 'borrowed' || priorStage === 'archived' ? priorStage : null;
+  const recordStatus = settledStage || (locationId ? 'archived' : 'pending_archive');
+  const fields = [input.armsRef,input.transactionType,input.materialDoc || '',input.deliveryPo || '',input.grDate || '',input.materialNumber || '',input.materialDescription || '',input.vendorSiteNumber || '',input.vendorSiteNumber || '',input.vamNumber || '',input.freightOrder || '',Number(input.numPackages)||0,input.operator||'',input.encoder||user.name,input.checker||'',input.plateNumber||'',locationId||null,locationCode,input.retentionDate||'',input.retentionStatus||'Active',input.remarks||'',input.status||'Available',input.assignedCustodian||user.name,input.custodian||input.assignedCustodian||user.name,slot.year,slot.month,slot.week,slot.sequence,recordStatus,user.name];
   const tx = db.transaction(() => {
     if (prior) {
-      db.prepare(`UPDATE records SET arms_ref=?,transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vendor_site_number=?,vendor_site_no=?,vam_number=?,freight_order=?,num_packages=?,operator=?,encoder=?,checker=?,plate_number=?,location_id=?,location_code=?,retention_date=?,retention_status=?,remarks=?,status=?,assigned_custodian=?,custodian=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...fields,id);
+      db.prepare(`UPDATE records SET arms_ref=?,transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vendor_site_number=?,vendor_site_no=?,vam_number=?,freight_order=?,num_packages=?,operator=?,encoder=?,checker=?,plate_number=?,location_id=?,location_code=?,retention_date=?,retention_status=?,remarks=?,status=?,assigned_custodian=?,custodian=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,record_status=?,status_updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(...fields,id);
+      logRecordStatusChange(id, prior.arms_ref, prior.record_status, recordStatus, locationId || null, user.name);
       db.prepare('DELETE FROM record_batches WHERE record_id=?').run(id);
     } else {
-      db.prepare(`INSERT INTO records(arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vendor_site_number,vendor_site_no,vam_number,freight_order,num_packages,operator,encoder,checker,plate_number,location_id,location_code,retention_date,retention_status,remarks,status,assigned_custodian,custodian,archive_year,archive_month,archive_week,file_sequence,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...fields,id);
+      db.prepare(`INSERT INTO records(arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vendor_site_number,vendor_site_no,vam_number,freight_order,num_packages,operator,encoder,checker,plate_number,location_id,location_code,retention_date,retention_status,remarks,status,assigned_custodian,custodian,archive_year,archive_month,archive_week,file_sequence,record_status,status_updated_by,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...fields,id);
+      logRecordStatusChange(id, input.armsRef, null, recordStatus, locationId || null, user.name);
     }
     for (const batch of input.lineItems || []) db.prepare('INSERT INTO record_batches(id,record_id,batch_code,prod_date,exp_date,quantity) VALUES(?,?,?,?,?,?)').run(uuid(),id,batch.batchCode||'',batch.prodDate||'',batch.expDate||'',batch.quantity||'');
     if (prior?.location_id && prior.archive_year && prior.archive_month) refreshMonthBinStatus(prior.location_id,prior.archive_year,prior.archive_month,user);
@@ -654,6 +731,45 @@ app.put('/api/private/records/:id', (req,res) => {
   catch(e){ res.status(400).json({error:e.message}); }
 });
 app.delete('/api/private/records/:id', managementOnly, (req,res) => { const row=db.prepare('SELECT * FROM records WHERE id=?').get(req.params.id); if(row?.physical_status==='Borrowed')return res.status(409).json({error:'Return the physical file before deleting it'}); db.prepare('DELETE FROM records WHERE id=?').run(req.params.id); if(row)refreshMonthBinStatus(row.location_id,row.archive_year,row.archive_month,req.user); res.json({ok:true}); });
+// Record-status workflow transition for a file record.
+// Body: { status: 'pending_archive'|'archived'|'borrowed', binId?, reason? }
+// 'archived' requires a designated BIN (mirrors the DB trigger); when a BIN is
+// posted the record is routed into its YY+WW week track (slot allocated).
+app.post('/api/private/records/:id/status', (req,res) => {
+  const row=db.prepare('SELECT * FROM records WHERE id=?').get(req.params.id);
+  if(!row) return res.status(404).json({error:'Record not found'});
+  const input=req.body||{};
+  const toStatus=String(input.status||'').trim();
+  let binId=normalizeBinId(input.binId ?? input.locationId)||row.location_id||null;
+  let bin=null;
+  if(binId){ bin=db.prepare('SELECT * FROM storage_locations WHERE id=?').get(binId); if(!bin) binId=null; }
+  if(!RECORD_STATUSES.includes(toStatus)) return res.status(400).json({error:`Invalid record status: ${toStatus||'(missing)'}`});
+  if(toStatus==='borrowed'&&row.physical_status==='Borrowed') return res.status(400).json({error:'File is already borrowed'});
+  try { assertRecordStatusTransition(legacyStatusToRecordStatus(row),toStatus,Boolean(binId)); }
+  catch(error){ return res.status(400).json({error:error.message}); }
+  try {
+    if(toStatus==='archived'){
+      const sameSlot=row.location_id===binId&&row.archive_year&&row.archive_month&&row.archive_week&&row.file_sequence;
+      const slot=sameSlot
+        ? {year:row.archive_year,month:row.archive_month,week:row.archive_week,sequence:row.file_sequence}
+        : allocateMonthSlot(binId,row.id,weekTrackForDate(row.gr_date));
+      db.prepare(`UPDATE records SET status='Available',archive_status='Archived',location_id=?,location_code=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,record_status='archived',status_updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+        .run(binId,bin?`${bin.zone}-${bin.shelf}-${bin.folder}`:'',slot.year,slot.month,slot.week,slot.sequence,req.user.name,row.id);
+      logRecordStatusChange(row.id,row.arms_ref,row.record_status,'archived',binId,req.user.name,input.reason||null);
+      if(slot.year&&slot.month) refreshMonthBinStatus(binId,slot.year,slot.month,req.user);
+      if(row.location_id&&row.location_id!==binId) refreshMonthBinStatus(row.location_id,row.archive_year,row.archive_month,req.user);
+      addActivity(req.user,'archive','File Archived',`Archived ${row.arms_ref} to ${formatSlotLabel(bin,slot.year,slot.month,slot.week,slot.sequence)}`,row.arms_ref,'Archived');
+    } else {
+      // pending_archive (post) / borrowed (pull-out) — legacy mirror keeps the
+      // existing consumers (FIND FILE badges, borrow checks) consistent.
+      const legacySet=toStatus==='borrowed'?"status='Borrowed',":"";
+      db.prepare(`UPDATE records SET record_status=?,status_updated_by=?,${legacySet}updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(toStatus,req.user.name,row.id);
+      logRecordStatusChange(row.id,row.arms_ref,row.record_status,toStatus,binId,req.user.name,input.reason||null);
+      addActivity(req.user,'status','File Status Updated',`${row.arms_ref} status set to ${toStatus}`,row.arms_ref,toStatus);
+    }
+    res.json(recordView(db.prepare(`${recordSelect} WHERE r.id=?`).get(row.id)));
+  } catch(error){ res.status(400).json({error:error.message}); }
+});
 app.post('/api/private/borrow-requests', (req,res) => {
   const input=req.body||{}; const record=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(input.armsRef);
   if(!record || record.status!=='Available' || record.physical_status==='Borrowed') return res.status(400).json({error:'File is missing, borrowed, or unavailable'});
@@ -671,9 +787,16 @@ app.post('/api/private/notifications/:id/decision', managementOnly, (req,res) =>
   const { decision }=req.body||{}; const n=db.prepare('SELECT * FROM notifications WHERE id=?').get(req.params.id);
   if(!n?.borrow_request_id || !['approve','reject'].includes(decision)) return res.status(400).json({error:'Invalid requisition decision'});
   const approved=decision==='approve'; const title=approved?'Request Approved':'Request Rejected'; const status=approved?'Approved':'Rejected';
+  // Workflow mirror: archived -> borrowed on approval, borrowed -> archived on
+  // rejection (only when the row actually sits in that stage; BIN retained).
+  const recordRow=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(n.arms_ref);
+  const workflowStatus=approved
+    ? (recordRow && legacyStatusToRecordStatus(recordRow)==='archived' ? 'borrowed' : null)
+    : (recordRow && legacyStatusToRecordStatus(recordRow)==='borrowed' && recordRow.location_id ? 'archived' : null);
   db.transaction(()=>{
     db.prepare('UPDATE borrow_requests SET status=?,approved_by=?,approved_by_id=?,approved_date=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(status,approved?req.user.name:null,approved?req.user.id:null,approved?new Date().toISOString().slice(0,10):null,n.borrow_request_id);
-    db.prepare(`UPDATE records SET status=?,physical_status=?,physical_staff_name=?,physical_borrowed_at=CASE WHEN ?='Borrowed' THEN CURRENT_TIMESTAMP ELSE physical_borrowed_at END,physical_returned_at=CASE WHEN ?='Available' THEN CURRENT_TIMESTAMP ELSE physical_returned_at END,updated_at=CURRENT_TIMESTAMP WHERE arms_ref=?`).run(approved?'Borrowed':'Available',approved?'Borrowed':'Stored',approved?n.borrower_name:null,approved?'Borrowed':'Available',approved?'Borrowed':'Available',n.arms_ref);
+    db.prepare(`UPDATE records SET status=?,physical_status=?,physical_staff_name=?,physical_borrowed_at=CASE WHEN ?='Borrowed' THEN CURRENT_TIMESTAMP ELSE physical_borrowed_at END,physical_returned_at=CASE WHEN ?='Available' THEN CURRENT_TIMESTAMP ELSE physical_returned_at END,record_status=COALESCE(?,record_status),status_updated_by=COALESCE(?,status_updated_by),updated_at=CURRENT_TIMESTAMP WHERE arms_ref=?`).run(approved?'Borrowed':'Available',approved?'Borrowed':'Stored',approved?n.borrower_name:null,approved?'Borrowed':'Available',approved?'Borrowed':'Available',workflowStatus,workflowStatus?req.user.name:null,n.arms_ref);
+    if (workflowStatus && recordRow) logRecordStatusChange(recordRow.id, recordRow.arms_ref, recordRow.record_status, workflowStatus, recordRow.location_id || null, req.user.name);
     db.prepare('UPDATE notifications SET status=?,title=?,message=?,is_read=1 WHERE id=?').run(status,title,`${n.arms_ref} was ${status.toLowerCase()} by ${req.user.name}.`,n.id);
     addActivity(req.user,approved?'approval':'reject',title,`${req.user.name} ${status.toLowerCase()} request for ${n.arms_ref}`,n.arms_ref,status);
   })(); res.json({ok:true});
@@ -684,8 +807,11 @@ app.post('/api/private/records/:armsRef/return', (req,res) => {
   const location=record.location_id?db.prepare('SELECT zone,shelf,folder FROM storage_locations WHERE id=?').get(record.location_id):null;
   const slotPos=formatSlotLabel(location,record.archive_year,record.archive_month,record.archive_week,record.file_sequence);
   const returnedAt=new Date().toISOString();
+  // Workflow mirror: borrowed -> archived (BIN retained on the row satisfies the rule).
+  const workflowStatus = legacyStatusToRecordStatus(record)==='borrowed' && record.location_id ? 'archived' : null;
   db.transaction(()=>{
-    db.prepare("UPDATE records SET status='Available',physical_status='Stored',physical_returned_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(returnedAt,record.id);
+    db.prepare("UPDATE records SET status='Available',physical_status='Stored',physical_returned_at=?,record_status=COALESCE(?,record_status),status_updated_by=COALESCE(?,status_updated_by),updated_at=CURRENT_TIMESTAMP WHERE id=?").run(returnedAt,workflowStatus,workflowStatus?req.user.name:null,record.id);
+    if (workflowStatus) logRecordStatusChange(record.id, record.arms_ref, record.record_status, workflowStatus, record.location_id || null, req.user.name);
     db.prepare("UPDATE borrow_requests SET status='Returned',updated_at=CURRENT_TIMESTAMP WHERE arms_ref=? AND status='Approved'").run(record.arms_ref);
     db.prepare("INSERT INTO notifications(id,title,message,arms_ref,status) VALUES(?,?,?,?, 'System')").run(uuid(),'File Check-In Completed',`${record.arms_ref} was returned to ${slotPos}.`,record.arms_ref);
     addActivity(req.user,'return','File Returned to Archive',`${record.arms_ref} checked back into ${slotPos}`,record.arms_ref,'Stored');
@@ -708,8 +834,11 @@ app.post('/api/private/records/:id/physical-borrow', (req,res) => {
   if(!staffName)return res.status(400).json({error:'Borrower staff name is required'});
   const location=record.location_id?db.prepare('SELECT zone,shelf,folder FROM storage_locations WHERE id=?').get(record.location_id):null;
   const slotPos=formatSlotLabel(location,record.archive_year,record.archive_month,record.archive_week,record.file_sequence);
+  // Workflow mirror: archived -> borrowed when the file sits in the archived stage.
+  const workflowStatus = legacyStatusToRecordStatus(record)==='archived' ? 'borrowed' : null;
   db.transaction(()=>{
-    db.prepare("UPDATE records SET physical_status='Borrowed',physical_staff_name=?,physical_borrowed_at=?,physical_returned_at=NULL,physical_borrow_notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(staffName,borrowedAt,notes,record.id);
+    db.prepare("UPDATE records SET physical_status='Borrowed',physical_staff_name=?,physical_borrowed_at=?,physical_returned_at=NULL,physical_borrow_notes=?,record_status=COALESCE(?,record_status),status_updated_by=COALESCE(?,status_updated_by),updated_at=CURRENT_TIMESTAMP WHERE id=?").run(staffName,borrowedAt,notes,workflowStatus,workflowStatus?req.user.name:null,record.id);
+    if (workflowStatus) logRecordStatusChange(record.id, record.arms_ref, record.record_status, workflowStatus, record.location_id || null, req.user.name);
     addActivity(req.user,'borrow','Physical File Marked Borrowed',`${record.arms_ref} marked borrowed by ${staffName} (${slotPos} locked)${notes?` Â· Notes: ${notes}`:''}`,record.arms_ref,'Borrowed');
   })();
   res.json(recordView(db.prepare(`${recordSelect} WHERE r.id=?`).get(record.id)));
@@ -721,8 +850,11 @@ app.post('/api/private/records/:id/physical-return', (req,res) => {
   const location=record.location_id?db.prepare('SELECT zone,shelf,folder FROM storage_locations WHERE id=?').get(record.location_id):null;
   const slotPos=formatSlotLabel(location,record.archive_year,record.archive_month,record.archive_week,record.file_sequence);
   const returnedAt=new Date().toISOString();
+  // Workflow mirror: borrowed -> archived (BIN retained on the row satisfies the rule).
+  const workflowStatus = legacyStatusToRecordStatus(record)==='borrowed' && record.location_id ? 'archived' : null;
   db.transaction(()=>{
-    db.prepare("UPDATE records SET status='Available',physical_status='Stored',physical_returned_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(returnedAt,record.id);
+    db.prepare("UPDATE records SET status='Available',physical_status='Stored',physical_returned_at=?,record_status=COALESCE(?,record_status),status_updated_by=COALESCE(?,status_updated_by),updated_at=CURRENT_TIMESTAMP WHERE id=?").run(returnedAt,workflowStatus,workflowStatus?req.user.name:null,record.id);
+    if (workflowStatus) logRecordStatusChange(record.id, record.arms_ref, record.record_status, workflowStatus, record.location_id || null, req.user.name);
     db.prepare("UPDATE borrow_requests SET status='Returned',updated_at=CURRENT_TIMESTAMP WHERE arms_ref=? AND status='Approved'").run(record.arms_ref);
     addActivity(req.user,'return','Physical File Marked Returned',`${record.arms_ref} returned to ${slotPos} (was borrowed by ${record.physical_staff_name||'staff'})`,record.arms_ref,'Stored');
   })();
@@ -1021,18 +1153,34 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
         ? {year:existingRecord.archive_year,month:existingRecord.archive_month,week:existingRecord.archive_week,sequence:existingRecord.file_sequence}
         : allocateMonthSlot(locationId,recordId,{year:reqYear,month:reqMonth,week:reqWeek});
     const slotLabel=location?`${location.zone}-${location.shelf}-${location.folder}`:'';
+    // Workflow mirror: an archived file with a designated BIN moves to the
+    // archived stage; a physically borrowed file keeps its current stage; an
+    // archive without a BIN stays pending (awaiting physical archiving).
+    const recordStatus=existingRecord?.physical_status==='Borrowed'
+      ? (RECORD_STATUSES.includes(existingRecord.record_status)?existingRecord.record_status:'borrowed')
+      : locationId
+        ? 'archived'
+        : (existingRecord?legacyStatusToRecordStatus(existingRecord):'pending_archive');
     const recordFields=[prior.transaction_type,prior.material_document||prior.dr_inv_number,prior.po,prior.gr_date,prior.material_number,prior.material_description,prior.vam_number,Math.round(totalPallets),prior.operator,req.user.name,prior.plate_number,remarks,req.user.name,req.user.name];
     if(existingRecord){
-      db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=?,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',archive_status='Archived',assigned_custodian=?,custodian=?,location_id=?,location_code=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-        .run(...recordFields.slice(0,12),...recordFields.slice(12),locationId,slotLabel,slot.year,slot.month,slot.week,slot.sequence,recordId);
+      db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=?,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',archive_status='Archived',assigned_custodian=?,custodian=?,location_id=?,location_code=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,record_status=?,status_updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+        .run(...recordFields.slice(0,12),...recordFields.slice(12),locationId,slotLabel,slot.year,slot.month,slot.week,slot.sequence,recordStatus,req.user.name,recordId);
+      logRecordStatusChange(recordId,prior.unique_code,existingRecord.record_status,recordStatus,locationId,req.user.name);
       db.prepare('DELETE FROM record_batches WHERE record_id=?').run(recordId);
     } else {
       db.prepare(`INSERT INTO records
-        (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,archive_status,assigned_custodian,custodian,location_id,location_code,archive_year,archive_month,archive_week,file_sequence)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Available','Archived',?,?,?,?,?,?,?,?)`)
-        .run(recordId,prior.unique_code,...recordFields.slice(0,12),...recordFields.slice(12),locationId,slotLabel,slot.year,slot.month,slot.week,slot.sequence);
+        (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,archive_status,assigned_custodian,custodian,location_id,location_code,archive_year,archive_month,archive_week,file_sequence,record_status,status_updated_by)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Available','Archived',?,?,?,?,?,?,?,?,?,?)`)
+        .run(recordId,prior.unique_code,...recordFields.slice(0,12),...recordFields.slice(12),locationId,slotLabel,slot.year,slot.month,slot.week,slot.sequence,recordStatus,req.user.name);
+      logRecordStatusChange(recordId,prior.unique_code,null,recordStatus,locationId,req.user.name);
     }
     db.prepare('UPDATE log_entries SET storage_location_id=? WHERE id=?').run(locationId,prior.id);
+    // Workflow mirror: with a designated BIN the log entry's lifecycle stage
+    // becomes archived.
+    if (locationId) {
+      db.prepare("UPDATE log_entries SET record_status='archived',status_updated_by=? WHERE id=?").run(req.user.name,prior.id);
+      logRecordStatusChange(prior.id,prior.unique_code,prior.record_status,'archived',locationId,req.user.name);
+    }
     if(locationId&&slot.year&&slot.month) refreshMonthBinStatus(locationId,slot.year,slot.month,req.user);
     if(existingRecord?.location_id&&(existingRecord.location_id!==locationId||existingRecord.archive_year!==slot.year||existingRecord.archive_month!==slot.month)){
       refreshMonthBinStatus(existingRecord.location_id,existingRecord.archive_year,existingRecord.archive_month,req.user);
@@ -1052,6 +1200,66 @@ app.post('/api/private/log-entries/:id/archive', (req,res) => {
   });
 
   try { res.json(transaction()); } catch(error) { res.status(400).json({error:error.message}); }
+});
+// Record-status workflow transition for a log entry.
+// Body: { status: 'pending_archive'|'archived'|'borrowed', binId?, reason? }
+// pending_archive posts the Pre-Print; archived performs the full archive
+// (slot allocation + record upsert) — the compact path of the ATR endpoint
+// above, which remains available for detailed completion forms.
+app.post('/api/private/log-entries/:id/status', (req,res) => {
+  const prior=db.prepare('SELECT * FROM log_entries WHERE id=?').get(req.params.id);
+  if(!prior) return res.status(404).json({error:'Log entry not found'});
+  const input=req.body||{};
+  const toStatus=String(input.status||'').trim();
+  let binId=normalizeBinId(input.binId ?? input.locationId)||prior.storage_location_id||null;
+  let bin=null;
+  if(binId){ bin=db.prepare('SELECT * FROM storage_locations WHERE id=?').get(binId); if(!bin) binId=null; }
+  if(!RECORD_STATUSES.includes(toStatus)) return res.status(400).json({error:`Invalid record status: ${toStatus||'(missing)'}`});
+  try { assertRecordStatusTransition(legacyStatusToRecordStatus(prior),toStatus,Boolean(binId)); }
+  catch(error){ return res.status(400).json({error:error.message}); }
+  try {
+    if(toStatus==='pending_archive'){
+      // Post — keep the legacy status mirror in sync ('Pre-Print' → 'Posted').
+      const legacySet=prior.status==='Pre-Print'?",status='Posted'":"";
+      db.prepare(`UPDATE log_entries SET record_status=?,status_updated_by=?,${legacySet} WHERE id=?`).run(toStatus,req.user.name,prior.id);
+      logRecordStatusChange(prior.id,prior.unique_code,prior.record_status,toStatus,binId,req.user.name,input.reason||null);
+      addActivity(req.user,'log_entry','Log Entry Posted',`${prior.unique_code} posted — pending for archive`,prior.unique_code,'Posted');
+    } else if(toStatus==='archived'){
+      const existingRecord=db.prepare('SELECT * FROM records WHERE arms_ref=?').get(prior.unique_code);
+      const recordId=existingRecord?.id||uuid();
+      if(existingRecord?.physical_status==='Borrowed') throw new Error('Return the borrowed file before archiving it');
+      const sameSlot=existingRecord&&existingRecord.location_id===binId&&existingRecord.archive_year&&existingRecord.archive_month&&existingRecord.archive_week&&existingRecord.file_sequence;
+      const slot=sameSlot
+        ? {year:existingRecord.archive_year,month:existingRecord.archive_month,week:existingRecord.archive_week,sequence:existingRecord.file_sequence}
+        : allocateMonthSlot(binId,recordId,weekTrackForDate(prior.gr_date));
+      const slotLabel=bin?`${bin.zone}-${bin.shelf}-${bin.folder}`:'';
+      const recordFields=[prior.transaction_type,prior.material_document||prior.dr_inv_number,prior.po,prior.gr_date,prior.material_number,prior.material_description,prior.vam_number,prior.operator,req.user.name,prior.plate_number,prior.remarks||''];
+      if(existingRecord){
+        db.prepare(`UPDATE records SET transaction_type=?,material_doc=?,delivery_po=?,gr_date=?,material_number=?,material_description=?,vam_number=?,num_packages=0,operator=?,encoder=?,plate_number=?,remarks=?,status='Available',archive_status='Archived',assigned_custodian=?,custodian=?,location_id=?,location_code=?,archive_year=?,archive_month=?,archive_week=?,file_sequence=?,record_status='archived',status_updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+          .run(...recordFields,req.user.name,req.user.name,binId,slotLabel,slot.year,slot.month,slot.week,slot.sequence,req.user.name,recordId);
+        logRecordStatusChange(recordId,prior.unique_code,existingRecord.record_status,'archived',binId,req.user.name,input.reason||null);
+      } else {
+        db.prepare(`INSERT INTO records
+          (id,arms_ref,transaction_type,material_doc,delivery_po,gr_date,material_number,material_description,vam_number,num_packages,operator,encoder,plate_number,remarks,status,archive_status,assigned_custodian,custodian,location_id,location_code,archive_year,archive_month,archive_week,file_sequence,record_status,status_updated_by)
+          VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?, 'Available','Archived',?,?,?,?,?,?,?,?,'archived',?)`)
+          .run(recordId,prior.unique_code,...recordFields,req.user.name,req.user.name,binId,slotLabel,slot.year,slot.month,slot.week,slot.sequence,req.user.name);
+        logRecordStatusChange(recordId,prior.unique_code,null,'archived',binId,req.user.name,input.reason||null);
+      }
+      db.prepare("UPDATE log_entries SET status='Archived',archived_at=CURRENT_TIMESTAMP,storage_location_id=?,record_status='archived',status_updated_by=? WHERE id=?").run(binId,req.user.name,prior.id);
+      logRecordStatusChange(prior.id,prior.unique_code,prior.record_status,'archived',binId,req.user.name,input.reason||null);
+      if(slot.year&&slot.month) refreshMonthBinStatus(binId,slot.year,slot.month,req.user);
+      if(existingRecord?.location_id&&(existingRecord.location_id!==binId||existingRecord.archive_year!==slot.year||existingRecord.archive_month!==slot.month)){
+        refreshMonthBinStatus(existingRecord.location_id,existingRecord.archive_year,existingRecord.archive_month,req.user);
+      }
+      addActivity(req.user,'log_entry','Log Entry Archived',`Archived ${prior.unique_code} to ${formatSlotLabel(bin,slot.year,slot.month,slot.week,slot.sequence)}`,prior.unique_code,'Archived');
+    } else {
+      // Generic transitions (e.g. archived -> borrowed) — legacy columns untouched.
+      db.prepare('UPDATE log_entries SET record_status=?,status_updated_by=? WHERE id=?').run(toStatus,req.user.name,prior.id);
+      logRecordStatusChange(prior.id,prior.unique_code,prior.record_status,toStatus,binId,req.user.name,input.reason||null);
+      addActivity(req.user,'log_entry','Log Entry Status Updated',`${prior.unique_code} status set to ${toStatus}`,prior.unique_code,toStatus);
+    }
+    res.json(mapLogEntry(db.prepare('SELECT e.*,u.full_name AS created_by_name FROM log_entries e JOIN users u ON u.id=e.created_by WHERE e.id=?').get(prior.id)));
+  } catch(error){ res.status(400).json({error:error.message}); }
 });
 app.patch('/api/private/notifications/:id', (req,res) => {
   const n=db.prepare('SELECT * FROM notifications WHERE id=?').get(req.params.id); if(!n)return res.status(404).json({error:'Notification not found'});

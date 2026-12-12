@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS records (
   physical_borrowed_at TEXT, physical_returned_at TEXT,
   physical_borrow_notes TEXT NOT NULL DEFAULT '',
   assigned_custodian TEXT NOT NULL DEFAULT '', custodian TEXT NOT NULL DEFAULT '',
+  record_status TEXT NOT NULL DEFAULT 'pending_posting', status_updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, status_updated_by TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS month_bin_archives (
@@ -146,6 +147,7 @@ CREATE TABLE IF NOT EXISTS log_entries (
   batch_details TEXT NOT NULL DEFAULT '{"left":[],"right":[]}',
   breakdown_data TEXT NOT NULL DEFAULT '{"left":{},"right":{}}',
   remarks TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'Pre-Print', archived_at TEXT,
+  record_status TEXT NOT NULL DEFAULT 'pending_posting', status_updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, status_updated_by TEXT,
   created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS borrow_requests (
@@ -370,6 +372,48 @@ ensureColumns('records', {
   physical_borrowed_at: 'TEXT', physical_returned_at: 'TEXT',
   physical_borrow_notes: "TEXT NOT NULL DEFAULT ''",
 });
+// Record status workflow (mirrors supabase/migrations/20261212_record_status_workflow.sql):
+//   pending_posting -> pending_archive -> archived <-> borrowed
+ensureColumns('records', {
+  record_status: "TEXT DEFAULT 'pending_posting'",
+  status_updated_at: "TEXT DEFAULT '1970-01-01 00:00:00'",
+  status_updated_by: 'TEXT',
+});
+ensureColumns('log_entries', {
+  record_status: "TEXT DEFAULT 'pending_posting'",
+  status_updated_at: "TEXT DEFAULT '1970-01-01 00:00:00'",
+  status_updated_by: 'TEXT',
+});
+sqlite.exec(`
+CREATE TABLE IF NOT EXISTS record_status_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  record_id TEXT NOT NULL,
+  unique_code TEXT NOT NULL DEFAULT '',
+  old_status TEXT,
+  new_status TEXT NOT NULL,
+  bin_id TEXT,
+  changed_by TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS record_status_logs_record_idx ON record_status_logs(record_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS records_record_status_idx ON records(record_status, created_at DESC);
+CREATE INDEX IF NOT EXISTS log_entries_record_status_idx ON log_entries(record_status, created_at DESC);
+`);
+// One-shot backfill of the lifecycle stage from the legacy text columns
+// (re-run safe: only rows still sitting on the default are remapped).
+sqlite.exec(`
+UPDATE log_entries SET record_status='archived', status_updated_at=COALESCE(archived_at, CURRENT_TIMESTAMP)
+  WHERE status='Archived' AND record_status='pending_posting';
+UPDATE log_entries SET record_status='pending_archive', status_updated_at=COALESCE(created_at, CURRENT_TIMESTAMP)
+  WHERE status='Posted' AND record_status='pending_posting';
+UPDATE records SET record_status='borrowed', status_updated_at=updated_at
+  WHERE (physical_status='Borrowed' OR status='Borrowed') AND record_status='pending_posting';
+UPDATE records SET record_status='archived', status_updated_at=updated_at
+  WHERE archive_status='Archived' AND physical_status<>'Borrowed' AND status<>'Borrowed' AND record_status='pending_posting';
+UPDATE records SET record_status='pending_archive', status_updated_at=updated_at
+  WHERE COALESCE(archive_status,'')<>'Archived' AND physical_status<>'Borrowed' AND status<>'Borrowed' AND record_status='pending_posting';
+`);
 sqlite.exec(`UPDATE records SET physical_status='Borrowed',
   physical_staff_name=COALESCE((SELECT given_name||' '||family_name FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_staff_name),
   physical_borrowed_at=COALESCE((SELECT COALESCE(approved_date,created_at) FROM borrow_requests WHERE record_id=records.id AND status='Approved' ORDER BY created_at DESC LIMIT 1),physical_borrowed_at,updated_at)
@@ -391,21 +435,6 @@ CREATE TABLE IF NOT EXISTS log_code_counters (
   PRIMARY KEY(code_year, code_week)
 );
 `);
-
-// Get continuous week from date, with optional month override
-function getContinuousWeek(date, monthOverride) {
-  const year = date.getFullYear();
-  const month = monthOverride !== undefined ? monthOverride : (date.getMonth() + 1);
-  const day = date.getDate();
-  
-  const startWeek = START_WEEK_PER_MONTH[month - 1];
-  const daysInMonth = daysInMonthOf(year, month);
-  const weeksInMonth = WEEKS_PER_MONTH[month - 1];
-  const weeksBefore = weeksInMonth - 1;
-  const weekOffset = Math.min(weeksBefore, Math.floor((day - 1) * weeksInMonth / daysInMonth));
-  
-  return startWeek + weekOffset;
-}
 
 export function logCodeParts(date = new Date()) {
   // Format: YYWWSSSSS (year, continuous week 01-52, 5-digit global sequence)

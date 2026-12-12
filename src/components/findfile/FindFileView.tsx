@@ -7,6 +7,10 @@ import { PhysicalBorrowModal } from './PhysicalBorrowModal';
 import { RecordPrintModal } from './RecordPrintModal';
 import { LogEntryPrintModal } from '../logbook/LogEntryPrintModal';
 import { StorageLocationSelect } from '../common/StorageLocationSelect';
+import StatusBadge from '../common/StatusBadge';
+import StatusFilterBar from '../common/StatusFilterBar';
+import { RecordWorkflowStatus, RECORD_STATUSES, MISSING_BIN_MESSAGE, deriveWorkflowStatus } from '../../constants/recordStatus';
+import { errorMessage } from '../../services/api';
 import { getMonthWeekRange, MAX_FILES_PER_WEEK, getContinuousWeek, getYearMonthWeek } from '../common/utils';
 import {
   Search,
@@ -25,6 +29,7 @@ import {
   Printer,
   ShieldAlert,
   CheckCircle2,
+  Archive,
   Home
 } from 'lucide-react';
 
@@ -116,6 +121,7 @@ export const FindFileView: React.FC = () => {
     markPhysicalBorrowed,
     markPhysicalReturned,
     returnBorrowedFile,
+    setRecordStatus,
     showToast
   } = useApp();
 
@@ -129,6 +135,21 @@ export const FindFileView: React.FC = () => {
   const [filterRetention, setFilterRetention] = useState('ALL');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  // Record-status lifecycle filter (pending_posting -> pending_archive -> archived ⇄ borrowed)
+  const [workflowFilter, setWorkflowFilter] = useState<RecordWorkflowStatus | 'all'>('all');
+  const [busyArchiveIds, setBusyArchiveIds] = useState<Record<string, boolean>>({});
+  const [bulkArchiving, setBulkArchiving] = useState(false);
+  // Inline BIN choices for queued pending-for-archive files (keyed by file id).
+  const [binSelections, setBinSelections] = useState<Record<string, string>>({});
+
+  /** Derived workflow status for a file (explicit record_status first, legacy fallback). */
+  const workflowStatusOf = (file: FileRecord): RecordWorkflowStatus | null =>
+    deriveWorkflowStatus({
+      recordStatus: file.recordStatus,
+      status: file.status,
+      archiveStatus: file.archiveStatus,
+      physicalStatus: file.physicalStatus,
+    });
 
   // 4-Level Hierarchical Navigation State
   const [selectedTrack, setSelectedTrack] = useState<'Inbound' | 'Outbound' | null>(null);
@@ -160,6 +181,7 @@ export const FindFileView: React.FC = () => {
     filterStatus !== 'ALL' ||
     filterTrackType !== 'ALL' ||
     filterRetention !== 'ALL' ||
+    workflowFilter !== 'all' ||
     fromDate ||
     toDate
   );
@@ -198,15 +220,36 @@ export const FindFileView: React.FC = () => {
         (filterStatus === 'Borrowed' && isPhysBorrowed) ||
         item.status === filterStatus;
 
+      // Lifecycle (record_status) filter — additive to the legacy physical filter.
+      const matchWorkflow = workflowFilter === 'all' || workflowStatusOf(item) === workflowFilter;
+
       const matchBin = !filterBin || item.location.id === filterBin;
       const matchRetention = filterRetention === 'ALL' || item.retentionStatus === filterRetention;
 
       const dateValue = item.grDate.includes('/') ? item.grDate.split('/').reverse().join('-') : item.grDate;
       const matchDate = (!fromDate || dateValue >= fromDate) && (!toDate || dateValue <= toDate);
 
-      return matchSearch && matchType && matchStatus && matchBin && matchRetention && matchDate;
+      return matchSearch && matchType && matchStatus && matchWorkflow && matchBin && matchRetention && matchDate;
     });
-  }, [files, appliedSearch, filterType, filterStatus, filterBin, filterRetention, fromDate, toDate]);
+  }, [files, appliedSearch, filterType, filterStatus, filterBin, filterRetention, fromDate, toDate, workflowFilter]);
+
+  // Lifecycle pill counts over every file (independent of the other filters).
+  const workflowCounts = useMemo(() => {
+    const counts: Partial<Record<RecordWorkflowStatus, number>> = {};
+    for (const file of files) {
+      const status = workflowStatusOf(file);
+      if (status) counts[status] = (counts[status] || 0) + 1;
+    }
+    return counts;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files]);
+
+  // Posted files awaiting physical filing — the PENDING FOR ARCHIVE queue.
+  const pendingArchiveFiles = useMemo(
+    () => files.filter((file) => workflowStatusOf(file) === 'pending_archive'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [files]
+  );
 
   // Build Level 1: Track Folders (Inbound/Outbound)
   const trackFolders = useMemo<TrackFolder[]>(() => {
@@ -460,45 +503,92 @@ export const FindFileView: React.FC = () => {
     setFilterBin('');
     setFilterTrackType('ALL');
     setFilterRetention('ALL');
+    setWorkflowFilter('all');
     setFromDate('');
     setToDate('');
+  };
+
+  // ---------------------------------------------------------------------
+  // Pending-for-archive actions (workflow: pending_archive -> archived)
+  // ---------------------------------------------------------------------
+  /** Designated BIN id for a queued file: its saved BIN first, then the inline pick. */
+  const resolvedBinId = (file: FileRecord): string | null => {
+    const saved = file.location?.id;
+    if (saved && storageLocations.some((l) => l.id === saved)) return saved;
+    const picked = binSelections[file.id];
+    if (picked && storageLocations.some((l) => l.id === picked)) return picked;
+    return null;
+  };
+
+  /** zone-shelf-folder label for a queued file's designated BIN, or null. */
+  const resolvedBinLabel = (file: FileRecord): string | null => {
+    const id = resolvedBinId(file);
+    if (!id) return null;
+    const location = storageLocations.find((l) => l.id === id);
+    return location ? `${location.zone}-${location.shelf}-${location.folder}` : null;
+  };
+
+  const archivePendingFile = async (file: FileRecord) => {
+    const binId = resolvedBinId(file);
+    if (!binId) {
+      showToast(MISSING_BIN_MESSAGE);
+      return;
+    }
+    setBusyArchiveIds((prev) => ({ ...prev, [file.id]: true }));
+    try {
+      await setRecordStatus(file.id, 'archived', binId);
+    } catch (error) {
+      showToast(errorMessage(error) || MISSING_BIN_MESSAGE);
+    } finally {
+      setBusyArchiveIds((prev) => ({ ...prev, [file.id]: false }));
+    }
+  };
+
+  /** Archives every queued file that already has a designated BIN, in one pass. */
+  const archiveAllPending = async () => {
+    const targets = pendingArchiveFiles.filter((file) => resolvedBinId(file));
+    if (targets.length === 0) {
+      showToast(MISSING_BIN_MESSAGE);
+      return;
+    }
+    setBulkArchiving(true);
+    let archived = 0;
+    const failures: string[] = [];
+    for (const file of targets) {
+      try {
+        await setRecordStatus(file.id, 'archived', resolvedBinId(file)!);
+        archived += 1;
+      } catch (error) {
+        failures.push(`${file.armsRef}: ${errorMessage(error) || 'failed'}`);
+      }
+    }
+    setBulkArchiving(false);
+    showToast(
+      failures.length > 0
+        ? `Archived ${archived} of ${targets.length}. ${failures.slice(0, 3).join(' | ')}`
+        : `Archived ${archived} file${archived === 1 ? '' : 's'} into their designated BINs`
+    );
   };
 
   const renderStatusBadges = (file: FileRecord) => {
     const isPhysBorrowed = file.physicalStatus === 'Borrowed' || file.status === 'Borrowed';
     const isArchived = file.archiveStatus === 'Archived';
-    const logEntryStatus = file.archivedLogEntry?.status;
+    const workflow = workflowStatusOf(file);
     return (
       <div className="flex flex-wrap items-center gap-1.5">
-        {isPhysBorrowed ? (
-          <>
-            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-rose-700">
-              <Lock className="h-2.5 w-2.5" />
-              Borrowed
-            </span>
-            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">
-              Slot Locked
-            </span>
-          </>
+        {/* Lifecycle badge (pending_posting / pending_archive / archived / borrowed)
+            replaces the legacy hardcoded pill chain — same visual language. */}
+        {workflow ? (
+          <StatusBadge status={workflow} dot={false} className="!text-[10px] !font-bold uppercase" />
         ) : isArchived ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-emerald-800">
             <CheckCircle2 className="h-2.5 w-2.5" />
             Archived
           </span>
-        ) : logEntryStatus === 'Posted' ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-blue-800">
-            <CheckCircle2 className="h-2.5 w-2.5" />
-            Posted
-          </span>
-        ) : logEntryStatus === 'Pre-Print' ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
-            <FileText className="h-2.5 w-2.5" />
-            Pre-print
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-emerald-800">
-            <CheckCircle2 className="h-2.5 w-2.5" />
-            Stored
+        ) : null}
+        {isPhysBorrowed && (
+          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+            Slot Locked
           </span>
         )}
         {file.status === 'Pending' && (
@@ -1251,6 +1341,14 @@ export const FindFileView: React.FC = () => {
           <label className="flex items-center gap-1.5 text-slate-600">
             To <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1.5" />
           </label>
+
+          <StatusFilterBar
+            statuses={['pending_posting', 'pending_archive', 'archived', 'borrowed'] as RecordWorkflowStatus[]}
+            counts={workflowCounts}
+            selected={workflowFilter}
+            onChange={setWorkflowFilter}
+            className="rounded-lg border border-slate-300 bg-white"
+          />
         </div>
       </div>
 
@@ -1357,7 +1455,105 @@ export const FindFileView: React.FC = () => {
        !selectedWeek ? renderWeekLevel() : 
        renderSlotLevel()}
 
-        <PullOutModal
+      {/* Pending for Archive Queue - files posted and awaiting physical filing */}
+      {pendingArchiveFiles.length > 0 && (
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+          <div className="border-b border-slate-100 bg-slate-50 px-5 py-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="font-heading text-xs font-bold uppercase tracking-wider text-slate-900">
+                Pending for Archive ({pendingArchiveFiles.length})
+              </h3>
+              <button
+                onClick={archiveAllPending}
+                disabled={bulkArchiving}
+                title="Archive all files that have designated BINs"
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 transition-colors"
+              >
+                <Archive className="h-3.5 w-3.5" />
+                <span>{bulkArchiving ? 'Archiving…' : 'Archive with BIN'}</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Posted forms awaiting physical assignment to a storage BIN.
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 text-slate-600 uppercase font-heading font-bold text-[11px] border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3 text-left">Unique Code</th>
+                  <th className="px-4 py-3 text-left">Material / Doc</th>
+                  <th className="px-4 py-3 text-left">Posted</th>
+                  <th className="px-4 py-3 text-left">Designated BIN</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pendingArchiveFiles.map((file) => {
+                  const busy = Boolean(busyArchiveIds[file.id]) || bulkArchiving;
+                  const binId = resolvedBinId(file);
+                  const binLabel = resolvedBinLabel(file);
+                  return (
+                    <tr key={file.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="px-4 py-2.5 font-mono text-sm text-slate-700">{file.armsRef}</td>
+                      <td className="px-4 py-2.5 text-sm text-slate-900 max-w-[220px] truncate">
+                        {file.materialDescription || file.materialNumber || file.materialDoc || '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-sm text-slate-500">
+                        {file.createdAt?.slice(0, 10) || '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-sm">
+                        {binLabel ? (
+                          <span className="font-mono text-slate-700">{binLabel}</span>
+                        ) : (
+                          <select
+                            value={binSelections[file.id] || ''}
+                            onChange={(e) => setBinSelections((prev) => ({ ...prev, [file.id]: e.target.value }))}
+                            disabled={busy}
+                            className="max-w-[11rem] px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0A5C1D] disabled:opacity-60"
+                            title="Assign a designated storage BIN"
+                          >
+                            <option value="">Select BIN…</option>
+                            {storageLocations.map((location) => (
+                              <option key={location.id} value={location.id}>
+                                {location.zone}-{location.shelf}-{location.folder}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRecordId(file.id)}
+                            title="View file details"
+                            className="rounded-lg border border-slate-300 p-1.5 text-slate-600 hover:text-[#0A5C1D] hover:bg-slate-50 transition-colors"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => archivePendingFile(file)}
+                            disabled={busy || !binId}
+                            title={binId ? 'Archive into the designated BIN' : MISSING_BIN_MESSAGE}
+                            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                            {busy ? 'Archiving…' : 'Archive'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <PullOutModal
           isOpen={isPullOutOpen}
           onClose={() => setIsPullOutOpen(false)}
           preSelectedRef={preSelectedRef}
