@@ -1221,7 +1221,7 @@ app.post('/api/private/log-entries/:id/status', (req,res) => {
     if(toStatus==='pending_archive'){
       // Post — keep the legacy status mirror in sync ('Pre-Print' → 'Posted').
       const legacySet=prior.status==='Pre-Print'?",status='Posted'":"";
-      db.prepare(`UPDATE log_entries SET record_status=?,status_updated_by=?,${legacySet} WHERE id=?`).run(toStatus,req.user.name,prior.id);
+      db.prepare(`UPDATE log_entries SET record_status=?,status_updated_by=?${legacySet} WHERE id=?`).run(toStatus,req.user.name,prior.id);
       logRecordStatusChange(prior.id,prior.unique_code,prior.record_status,toStatus,binId,req.user.name,input.reason||null);
       addActivity(req.user,'log_entry','Log Entry Posted',`${prior.unique_code} posted — pending for archive`,prior.unique_code,'Posted');
     } else if(toStatus==='archived'){
