@@ -3,6 +3,7 @@ import { LogEntry, LogEntryBatchRow, LogEntryBreakdown, LogEntryBreakdownBox, Lo
 import { Printer, X, Pencil, Save, Ban } from 'lucide-react';
 import { StorageLocationSelect } from '../common/StorageLocationSelect';
 import { useApp } from '../../context/AppContext';
+import { fitSheetToPage, resetSheetFit, usePrintSheetFit } from '../../utils/printFit';
 
 const CARGO_TYPES = ['PALLETIZED', 'LOOSE', 'CONTAINERIZED', 'DRUMMED', 'BAGGED', 'CRATED', 'BULK'];
 const ACTIVITY_TYPES = ['STRIPPING/UNLOADING', 'PUTAWAY', 'ISSUANCE', 'DISPATCH'] as const;
@@ -215,6 +216,9 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
   const [saveError, setSaveError] = useState('');
   const [saveSuccess, setSaveSuccess] = useState('');
 
+  // Fit guard for Ctrl+P / browser-native prints; handlePrint applies its own.
+  usePrintSheetFit('arms-print-sheet');
+
   useEffect(() => {
     if (initialEntry) {
       setCurrentEntry(initialEntry);
@@ -362,9 +366,13 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
     document.body.classList.add('arms-printing-log');
     setTimeout(() => {
       try {
+        // Fit guard: scale the sheet down to the 287mm x 200mm printable box
+        // so window.print() can never emit a second page.
+        fitSheetToPage('arms-print-sheet');
         window.print();
         onPrint?.(currentEntry);
       } finally {
+        resetSheetFit('arms-print-sheet');
         document.body.classList.remove('arms-printing-log');
         setPrinting(false);
       }

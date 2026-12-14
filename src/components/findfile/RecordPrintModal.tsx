@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { FileRecord } from '../../types';
 import { Printer, X } from 'lucide-react';
+import { fitSheetToPage, resetSheetFit } from '../../utils/printFit';
 
 interface RecordPrintModalProps {
   record: FileRecord | null;
@@ -15,6 +16,21 @@ const formatStamp = (value?: string) => {
 };
 
 export const RecordPrintModal: React.FC<RecordPrintModalProps> = ({ record, onClose }) => {
+  // Fit guard for every print path (button and Ctrl+P): scale #record-sheet-print
+  // down to the 287mm x 200mm printable box, restore after printing.
+  useEffect(() => {
+    if (!record) return;
+    const onBeforePrint = () => fitSheetToPage('record-sheet-print');
+    const onAfterPrint = () => resetSheetFit('record-sheet-print');
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+      resetSheetFit('record-sheet-print');
+    };
+  }, [record]);
+
   if (!record) return null;
 
   const year = record.archiveYear || new Date().getFullYear();
@@ -36,7 +52,12 @@ export const RecordPrintModal: React.FC<RecordPrintModalProps> = ({ record, onCl
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => {
+                fitSheetToPage('record-sheet-print');
+                window.print();
+                // afterprint may not fire on every engine; restore anyway.
+                setTimeout(() => resetSheetFit('record-sheet-print'), 500);
+              }}
               className="flex items-center gap-2 rounded-lg bg-[#0A5C1D] px-4 py-2 text-xs font-bold uppercase tracking-wider text-white hover:bg-[#084917]"
             >
               <Printer className="h-4 w-4" />

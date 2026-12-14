@@ -77,18 +77,25 @@
 }
 
 @media print {
-  /* All ARMS forms print A4 landscape; 6mm margins maximize the printable area.
-     The landscape orientation provides wider page for tabular data. */
-  @page { size: A4 landscape; margin: 6mm; }
+  /* STRICT SINGLE-PAGE A4 LANDSCAPE: every ARMS form must fit 100% on ONE
+     page (1 of 1) and never spill onto a second page. 297mm x 210mm with 5mm
+     margins leaves a 287mm x 200mm printable box (~1084px x 755px at 96dpi). */
+  @page { size: 297mm 210mm; size: A4 landscape; margin: 5mm; }
   /* Named alias for the Archive Record Index Sheet and Inbound Authority to Receive. */
-  @page arms-landscape { size: A4 landscape; margin: 6mm; }
+  @page arms-landscape { size: 297mm 210mm; size: A4 landscape; margin: 5mm; }
+  /* Lock the document to exactly one printable page. Chromium emits a
+     trailing blank page 2 whenever html/body can exceed the @page box, so
+     both are pinned to the printable box with overflow hidden. */
   html, body {
-    height: auto !important;
-    min-height: 0 !important;
-    overflow: visible !important;
+    width: 287mm !important;
+    height: 200mm !important;
+    max-height: 200mm !important;
+    overflow: hidden !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   body:has(> .log-entry-print-modal) > :not(.log-entry-print-modal) {
     display: none !important;
@@ -115,26 +122,38 @@
   }
   #record-sheet-print {
     display: block !important;
-    position: static !important;
-    width: 100% !important;
-    max-width: none !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    /* Exact A4 landscape printable box — the sheet can never fragment onto a
+       second page because it cannot exceed 200mm in height. */
+    width: 287mm !important;
+    height: 200mm !important;
+    max-height: 200mm !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
     margin: 0 !important;
     box-shadow: none !important;
     page: arms-landscape;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
   }
   #arms-print-sheet {
     display: block !important;
-    position: static !important;
-    top: auto !important;
-    left: auto !important;
-    width: 100% !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    /* Exact A4 landscape printable box — the sheet can never fragment onto a
+       second page because it cannot exceed 200mm in height. */
+    width: 287mm !important;
     min-width: 0 !important;
     max-width: none !important;
-    /* Kill the screen-only 95vh clamp + scroll clip: in print, 95vh is one
-       page tall, so the sheet clipped its content and printed blank pages. */
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
+    height: 200mm !important;
+    max-height: 200mm !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
     margin: 0 !important;
     border: 1px solid #0f172a !important;
     border-radius: 0 !important;
@@ -144,10 +163,10 @@
     color: #111827 !important;
     font-size: 9px !important;
     line-height: 1.1 !important;
-    /* Let the sheet fragment naturally: `avoid` on the root pushed the whole
-       document to page 2 and left page 1 blank. */
-    break-inside: auto !important;
-    page-break-inside: auto !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
   }
   #arms-print-sheet section { overflow: visible !important; }
   #arms-print-sheet table { min-width: 0 !important; width: 100% !important; }
@@ -202,10 +221,15 @@
      blank (see the #arms-print-sheet rule above). */
   #arms-print-sheet.arms-print-outbound > * { break-inside: avoid !important; page-break-inside: avoid !important; }
   #arms-print-sheet.arms-print-outbound .ar-line-items { font-size: 9px !important; }
-  #arms-print-sheet.arms-print-outbound .ar-line-items tbody tr { height: 16px !important; }
-  #arms-print-sheet.arms-print-outbound .ar-line-items td { padding-top: 1.5px !important; padding-bottom: 1.5px !important; line-height: 11px !important; }
-  #arms-print-sheet.arms-print-outbound .ar-line-items th { font-size: 7px !important; line-height: 1.1 !important; padding-top: 1.5px !important; padding-bottom: 1.5px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items tbody tr { height: 15px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items td { padding-top: 1px !important; padding-bottom: 1px !important; line-height: 11px !important; }
+  #arms-print-sheet.arms-print-outbound .ar-line-items th { font-size: 7px !important; line-height: 1.1 !important; padding-top: 1px !important; padding-bottom: 1px !important; }
   #arms-print-sheet.arms-print-outbound header h1 { font-size: 15px !important; }
+  /* Inbound ATR — tighten the 5-column signatory strip and the batch
+     traceability notes so the full form fits the 200mm printable height. */
+  #arms-print-sheet.arms-print-inbound section > div.h-\[54px\] { height: 44px !important; min-height: 44px !important; }
+  #arms-print-sheet.arms-print-inbound .log-entry-character-row > * { height: 20px !important; font-size: 8px !important; line-height: 18px !important; }
+  #arms-print-sheet.arms-print-inbound section:last-of-type { padding-top: 0 !important; padding-bottom: 0 !important; }
   /* Slightly tighten the 3-column checklists, Corrective Action / Remarks and
      the four signatory boxes so everything stays on one A4 portrait page. */
   #arms-print-sheet.arms-print-outbound .ar-checklists td { padding-top: 0 !important; padding-bottom: 0 !important; line-height: 1.15 !important; }
