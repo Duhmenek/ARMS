@@ -81,7 +81,7 @@ export const LEGACY_STATUS_TO_WORKFLOW: Record<string, RecordWorkflowStatus> = {
   archived: 'archived',
   borrowed: 'borrowed',
   pending: 'pending_archive',
-  available: 'archived',
+  available: 'pending_posting',
 };
 
 /**

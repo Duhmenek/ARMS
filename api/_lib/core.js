@@ -498,6 +498,14 @@ export function normalizeBinId(value) {
   return text;
 }
 
+const LEGACY_UNVALIDATED_STATUSES = new Set(['available', 'pre-print', 'pending']);
+export function normalizeStatus(status) {
+  const text = String(status ?? '').trim().toLowerCase();
+  if (RECORD_STATUSES.includes(text)) return text;
+  if (LEGACY_UNVALIDATED_STATUSES.has(text)) return 'pending_posting';
+  return 'pending_posting';
+}
+
 export async function allocateMonthSlot(locationId, excludeId = '', options = {}) {
   if (!locationId) throw httpError(400, 'Select a BIN before archiving this file');
   const location = await run(sb.from('storage_locations').select('id, track_type').eq('id', locationId).maybeSingle());
@@ -698,7 +706,7 @@ export async function saveRecord(input, user, id = uuid()) {
     encoder: input.encoder || user.name, checker: input.checker || '', plate_number: input.plateNumber || '',
     location_id: locationId || null, location_code: locationCode,
     retention_date: input.retentionDate || '', retention_status: input.retentionStatus || 'Active',
-    remarks: input.remarks || '', status: input.status || 'Available',
+    remarks: input.remarks || '', status: normalizeStatus(input.status),
     assigned_custodian: input.assignedCustodian || user.name,
     custodian: input.custodian || input.assignedCustodian || user.name,
     archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,

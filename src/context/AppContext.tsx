@@ -541,6 +541,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       materialNumber: entry.transactionType === 'Inbound' ? entry.materialNumber : '',
       materialDescription: entry.transactionType === 'Inbound' ? entry.materialDescription : '',
       status: 'Pre-Print' as const,
+      recordStatus: 'pending_posting',
       createdBy: currentUser?.id || '',
     } as unknown as LogEntry;
 
@@ -607,6 +608,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lineItems: [],
       status: 'Available' as const,
       archiveStatus: 'Archived',
+      recordStatus: assignedLocation ? 'archived' : 'pending_archive',
       archiveYear: completion.archiveYear,
       archiveMonth: completion.archiveMonth,
       archiveWeek: completion.archiveWeek,
@@ -639,7 +641,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     guardStatusTransition(deriveWorkflowStatus({ recordStatus: existing.recordStatus, status: existing.status }), status, binId ?? existing.locationId);
 
     // Optimistic lifecycle + legacy mirror so the Dashboard/FIND FILE move now.
-    const optimisticStatus = status === 'pending_archive' ? 'Posted' as const : status === 'archived' ? 'Archived' as const : existing.status;
+    const optimisticStatus = status === 'pending_archive' ? 'Posted' as const : status === 'archived' ? 'Archived' as const : status === 'pending_posting' ? 'Pre-Print' as const : existing.status;
     setLogEntries((prev) => prev.map((e) => (e.id === id ? { ...e, status: optimisticStatus, recordStatus: status, locationId: binId ?? e.locationId } : e)));
     fetchVersionRef.current += 1; // invalidate in-flight polls
 

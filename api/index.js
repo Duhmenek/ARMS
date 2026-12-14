@@ -13,7 +13,7 @@ import {
   userView, mapLogEntry, mapRequest, mapNotification, mapActivity,
   recordSelect, hydrateRecords, recordView,
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
-  formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId,
+  formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId, normalizeStatus,
   RECORD_STATUSES, legacyStatusToRecordStatus, assertRecordStatusTransition, weekTrackForDate,
   supportsRecordStatus,
   applyNoStoreHeaders,
