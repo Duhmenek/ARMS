@@ -77,12 +77,11 @@
 }
 
 @media print {
-  /* All ARMS forms print A4 portrait; 6mm margins maximize the printable area.
-     The compacted 25-row Outbound Activity Report fits a single portrait page. */
-  @page { size: A4 portrait; margin: 6mm; }
-  /* Named alias still referenced by the Archive Record Index Sheet and the
-     Inbound Authority to Receive — now identical to the default portrait page. */
-  @page arms-portrait { size: A4 portrait; margin: 6mm; }
+  /* All ARMS forms print A4 landscape; 6mm margins maximize the printable area.
+     The landscape orientation provides wider page for tabular data. */
+  @page { size: A4 landscape; margin: 6mm; }
+  /* Named alias for the Archive Record Index Sheet and Inbound Authority to Receive. */
+  @page arms-landscape { size: A4 landscape; margin: 6mm; }
   html, body {
     height: auto !important;
     min-height: 0 !important;
@@ -121,7 +120,7 @@
     max-width: none !important;
     margin: 0 !important;
     box-shadow: none !important;
-    page: arms-portrait;
+    page: arms-landscape;
   }
   #arms-print-sheet {
     display: block !important;
@@ -153,8 +152,9 @@
   #arms-print-sheet section { overflow: visible !important; }
   #arms-print-sheet table { min-width: 0 !important; width: 100% !important; }
   #arms-print-sheet thead { display: table-header-group !important; }
-  /* Inbound Authority to Receive prints portrait; outbound stays landscape. */
-  #arms-print-sheet.arms-print-inbound { page: arms-portrait; }
+  /* All forms print in A4 landscape orientation. */
+  #arms-print-sheet.arms-print-inbound { page: arms-landscape; }
+  #arms-print-sheet.arms-print-outbound { page: arms-landscape; }
   .log-entry-print-modal,
   .log-entry-print-panel,
   .arms-print-scroll-wrap,

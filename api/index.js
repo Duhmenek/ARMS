@@ -365,7 +365,7 @@ export default async function handler(req, res) {
       const row = await run(sb.from('records').select('*').eq('id', parts[2]).maybeSingle());
       if (!row) return json(res, 404, { error: 'Record not found' });
       const input = await readBody(req);
-      const toStatus = String(input?.status || '').trim();
+      const toStatus = normalizeStatus(input?.status);
       const fromStatus = legacyStatusToRecordStatus(row);
       let binId = normalizeBinId(input?.binId ?? input?.locationId) || row.location_id || null;
       let bin = null;
@@ -703,7 +703,7 @@ export default async function handler(req, res) {
       const prior = await run(sb.from('log_entries').select('*').eq('id', parts[2]).maybeSingle());
       if (!prior) return json(res, 404, { error: 'Log entry not found' });
       const input = await readBody(req);
-      const toStatus = String(input?.status || '').trim();
+      const toStatus = normalizeStatus(input?.status);
       const fromStatus = legacyStatusToRecordStatus(prior);
       // Designated BIN: an explicitly posted BIN wins, otherwise keep the
       // entry's existing assignment. A stale BIN id degrades to unassigned.
