@@ -511,12 +511,35 @@ export const FindFileView: React.FC = () => {
   // ---------------------------------------------------------------------
   // Pending-for-archive actions (workflow: pending_archive -> archived)
   // ---------------------------------------------------------------------
-  /** Designated BIN id for a queued file: its saved BIN first, then the inline pick. */
+  /** Designated BIN id for a queued file: its saved BIN first, then the inline pick, then auto-resolve from archive info. */
   const resolvedBinId = (file: FileRecord): string | null => {
+    // 1. Check for saved BIN (already filed once)
     const saved = file.location?.id;
     if (saved && storageLocations.some((l) => l.id === saved)) return saved;
+    // 2. Check for manual BIN pick
     const picked = binSelections[file.id];
     if (picked && storageLocations.some((l) => l.id === picked)) return picked;
+    // 3. Auto-resolve from archive info (YYWWSSSSS -> BIN code)
+    if (file.archiveYear != null && file.archiveMonth != null && file.archiveWeek != null) {
+      const trackType = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
+      const targetWeek = file.archiveWeek;
+      const yearStr = String(file.archiveYear).slice(-2);
+      const monthStr = String(file.archiveMonth).padStart(2, '0');
+      const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
+      // Find location where track_type matches and folder contains the target week
+      const location = storageLocations.find((l) => {
+        const trackMatches = (l.track_type === 'Inbound' || l.track_type === 'Outbound') &&
+          l.track_type === trackType;
+        if (!trackMatches) return false;
+        // Folder format: PREFIXYYMMW##-W## (e.g., INB2701W01-W04)
+        const folderMatch = l.folder.match(new RegExp(`${prefix}${yearStr}${monthStr}W(\\d+)-W(\\d+)`));
+        if (!folderMatch) return false;
+        const startWeek = parseInt(folderMatch[1], 10);
+        const endWeek = parseInt(folderMatch[2], 10);
+        return targetWeek >= startWeek && targetWeek <= endWeek;
+      });
+      if (location) return location.id;
+    }
     return null;
   };
 
@@ -530,13 +553,9 @@ export const FindFileView: React.FC = () => {
 
   const archivePendingFile = async (file: FileRecord) => {
     const binId = resolvedBinId(file);
-    if (!binId) {
-      showToast(MISSING_BIN_MESSAGE);
-      return;
-    }
     setBusyArchiveIds((prev) => ({ ...prev, [file.id]: true }));
     try {
-      await setRecordStatus(file.id, 'archived', binId);
+      await setRecordStatus(file.id, 'archived', binId ?? null);
     } catch (error) {
       showToast(errorMessage(error) || MISSING_BIN_MESSAGE);
     } finally {

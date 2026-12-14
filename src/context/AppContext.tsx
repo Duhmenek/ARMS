@@ -631,7 +631,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (fromStatus && !canTransitionStatus(fromStatus, toStatus)) {
       throw new Error(`Invalid status transition: ${fromStatus} -> ${toStatus}`);
     }
-    if (toStatus === 'archived' && !binId) throw new Error(MISSING_BIN_MESSAGE);
   };
 
   const setLogEntryStatus = async (id: string, status: RecordWorkflowStatus, binId?: string | null, reason?: string): Promise<LogEntry> => {

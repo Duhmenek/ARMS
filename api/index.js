@@ -358,8 +358,9 @@ export default async function handler(req, res) {
 
     // === Private: record-status workflow transition for a file record ===
     // Body: { status: 'pending_archive'|'archived'|'borrowed', binId?, reason? }
-    // 'archived' requires a designated BIN (mirrors the DB trigger); when a BIN
-    // is posted the record is routed into its YY+WW week track (slot allocated).
+    // 'archived' allows optional BIN: when a BIN is posted the record is routed
+    // into its YY+WW week track; when absent, the record is marked archived but
+    // awaits physical archiving (location_id null, slot empty).
     if (method === 'POST' && parts[0] === 'private' && parts[1] === 'records' && parts[3] === 'status' && parts.length === 4) {
       const row = await run(sb.from('records').select('*').eq('id', parts[2]).maybeSingle());
       if (!row) return json(res, 404, { error: 'Record not found' });
@@ -391,14 +392,18 @@ export default async function handler(req, res) {
       const statusPatch = { record_status: toStatus, status_updated_by: auth.user.name };
       try {
         if (toStatus === 'archived') {
-          const sameSlot = row.location_id === binId && row.archive_year && row.archive_month && row.archive_week && row.file_sequence;
-          const slot = sameSlot
-            ? { year: row.archive_year, month: row.archive_month, week: row.archive_week, sequence: row.file_sequence }
-            : await allocateMonthSlot(binId, row.id, weekTrackForDate(row.gr_date));
+          // Optional BIN: archive with location_id null when no BIN assigned
+          const sameSlot = binId && row.location_id === binId && row.archive_year && row.archive_month && row.archive_week && row.file_sequence;
+          const slot = !binId
+            ? { year: null, month: null, week: null, sequence: null }
+            : sameSlot
+              ? { year: row.archive_year, month: row.archive_month, week: row.archive_week, sequence: row.file_sequence }
+              : await allocateMonthSlot(binId, row.id, weekTrackForDate(row.gr_date));
+          const locationCode = bin ? `${bin.zone}-${bin.shelf}-${bin.folder}` : '';
           await run(sb.from('records').update({
             ...statusPatch,
             status: 'Available', archive_status: 'Archived',
-            location_id: binId, location_code: bin ? `${bin.zone}-${bin.shelf}-${bin.folder}` : '',
+            location_id: binId, location_code: locationCode,
             archive_year: slot.year, archive_month: slot.month, archive_week: slot.week, file_sequence: slot.sequence,
             updated_at: stamp,
           }).eq('id', row.id));
@@ -406,7 +411,8 @@ export default async function handler(req, res) {
           if (row.location_id && row.location_id !== binId) {
             await refreshMonthBinStatus(row.location_id, row.archive_year, row.archive_month, auth.user);
           }
-          addActivity(auth.user, 'archive', 'File Archived', `Archived ${row.arms_ref} to ${formatSlotLabel(bin, slot.year, slot.month, slot.week, slot.sequence)}`, row.arms_ref, 'Archived');
+          const binLabel = binId && bin ? ` to ${formatSlotLabel(bin, slot.year, slot.month, slot.week, slot.sequence)}` : '';
+          addActivity(auth.user, 'archive', 'File Archived', `Archived ${row.arms_ref}${binLabel}`, row.arms_ref, 'Archived');
         } else {
           // pending_archive (post) / borrowed (pull-out) — legacy mirror keeps
           // the existing consumers (FIND FILE badges, borrow checks) consistent.
