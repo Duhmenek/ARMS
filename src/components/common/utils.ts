@@ -49,10 +49,20 @@ export function getContinuousWeek(date: Date, yearOverride?: number, monthOverri
  * Returns the continuous week range [startWeek, endWeek] for a month in a year.
  * Week folders belong to the calendar year (W01-W52), NOT ISO weeks.
  */
-export function getMonthWeekRange(year: number, month: number): { startWeek: number; endWeek: number } {
+export function getMonthWeekRange(year: number, month: number): { startWeek: number; endWeek: number; weeksInMonth: number } {
   const startWeek = START_WEEK_PER_MONTH[month - 1];
   const endWeek = startWeek + WEEKS_PER_MONTH[month - 1] - 1;
-  return { startWeek, endWeek };
+  return { startWeek, endWeek, weeksInMonth: WEEKS_PER_MONTH[month - 1] };
+}
+
+/**
+ * Convert continuous week (1-53) to month-relative week (1..weeksInMonth).
+ * Used to normalize stored month-relative archive_week to continuous week for display grouping.
+ */
+export function monthWeekToContinuous(monthWeek: number, year: number, month: number): number {
+  const { startWeek, weeksInMonth } = getMonthWeekRange(year, month);
+  // continuousWeek = startWeek + (monthWeek - 1), clamped to valid range
+  return Math.min(startWeek + weeksInMonth - 1, Math.max(startWeek, startWeek + (monthWeek - 1)));
 }
 
 /**

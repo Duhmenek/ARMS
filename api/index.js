@@ -15,6 +15,7 @@ import {
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
   formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId, normalizeStatus,
   resolveBinFromUniqueCode, weekTrackForDate, allocateMonthSlot,
+  continuousToMonthWeek,
   RECORD_STATUSES, legacyStatusToRecordStatus, assertRecordStatusTransition,
   supportsRecordStatus,
   applyNoStoreHeaders,
@@ -401,7 +402,13 @@ export default async function handler(req, res) {
       try {
         if (toStatus === 'archived') {
           // Optional BIN: archive with location_id null when no BIN assigned
-          const sameSlot = binId && row.location_id === binId && row.archive_year && row.archive_month && row.archive_week && row.file_sequence;
+          // Normalize incoming continuous week to month-relative for comparison with stored archive_week
+          const slotYear = autoSlot ? autoSlot.year : weekTrackForDate(row.gr_date).year;
+          const slotMonth = autoSlot ? autoSlot.month : weekTrackForDate(row.gr_date).month;
+          const slotWeekContinuous = autoSlot ? autoSlot.week : weekTrackForDate(row.gr_date).week;
+          const slotWeekMonthRelative = continuousToMonthWeek(slotWeekContinuous, slotYear, slotMonth);
+          const sameSlot = binId && row.location_id === binId && row.archive_year && row.archive_month && row.archive_week && row.file_sequence &&
+            row.archive_year === slotYear && row.archive_month === slotMonth && Number(row.archive_week) === slotWeekMonthRelative;
           const slot = !binId
             ? { year: null, month: null, week: null, sequence: null }
             : autoSlot
@@ -753,8 +760,14 @@ export default async function handler(req, res) {
           if (existingRecord?.physical_status === 'Borrowed') {
             throw httpError(400, 'Return the borrowed file before archiving it');
           }
+          // Normalize incoming continuous week to month-relative for comparison with stored archive_week
+          const slotYear = autoSlot ? autoSlot.year : weekTrackForDate(prior.gr_date).year;
+          const slotMonth = autoSlot ? autoSlot.month : weekTrackForDate(prior.gr_date).month;
+          const slotWeekContinuous = autoSlot ? autoSlot.week : weekTrackForDate(prior.gr_date).week;
+          const slotWeekMonthRelative = continuousToMonthWeek(slotWeekContinuous, slotYear, slotMonth);
           const sameSlot = existingRecord && existingRecord.location_id === binId &&
-            existingRecord.archive_year && existingRecord.archive_month && existingRecord.archive_week && existingRecord.file_sequence;
+            existingRecord.archive_year && existingRecord.archive_month && existingRecord.archive_week && existingRecord.file_sequence &&
+            existingRecord.archive_year === slotYear && existingRecord.archive_month === slotMonth && Number(existingRecord.archive_week) === slotWeekMonthRelative;
           const slot = sameSlot
             ? { year: existingRecord.archive_year, month: existingRecord.archive_month, week: existingRecord.archive_week, sequence: existingRecord.file_sequence }
             : autoSlot
@@ -944,17 +957,21 @@ export default async function handler(req, res) {
         const reqYear = input.archiveYear !== undefined && input.archiveYear !== '' ? Number(input.archiveYear) : undefined;
         const reqMonth = input.archiveMonth !== undefined && input.archiveMonth !== '' ? Number(input.archiveMonth) : undefined;
         const reqWeek = input.archiveWeek !== undefined && input.archiveWeek !== '' ? Number(input.archiveWeek) : undefined;
+        // Normalize incoming continuous week to month-relative for comparison with stored archive_week
+        const reqWeekMonthRelative = (reqYear !== undefined && reqMonth !== undefined && reqWeek !== undefined)
+          ? continuousToMonthWeek(reqWeek, reqYear, reqMonth)
+          : undefined;
         if (existingRecord?.physical_status === 'Borrowed') {
           const slotChanged = existingRecord.location_id !== archiveLocationId ||
             (reqYear !== undefined && reqYear !== existingRecord.archive_year) ||
             (reqMonth !== undefined && reqMonth !== existingRecord.archive_month) ||
-            (reqWeek !== undefined && reqWeek !== existingRecord.archive_week);
+            (reqWeek !== undefined && reqWeekMonthRelative !== existingRecord.archive_week);
           if (slotChanged) throw httpError(400, 'Return the borrowed file before changing its BIN or week slot');
         }
         const sameSlot = archiveLocationId && existingRecord && existingRecord.location_id === archiveLocationId && existingRecord.archive_year && existingRecord.archive_month && existingRecord.archive_week && existingRecord.file_sequence &&
           (reqYear === undefined || reqYear === existingRecord.archive_year) &&
           (reqMonth === undefined || reqMonth === existingRecord.archive_month) &&
-          (reqWeek === undefined || reqWeek === existingRecord.archive_week);
+          (reqWeek === undefined || reqWeekMonthRelative === existingRecord.archive_week);
         const slot = !archiveLocationId
           ? { year: null, month: null, week: null, sequence: null }
           : sameSlot

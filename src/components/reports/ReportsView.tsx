@@ -197,7 +197,7 @@ export const ReportsView: React.FC = () => {
         `"${location.remaining}"`,
         `"${location.status}"`,
         `"${location.occupancyPercent}%"`,
-        ...Array.from({ length: endWeek - startWeek + 1 }, (_, i) => `"${location.weekCounts?.[startWeek + i] || 0}"`),
+        ...Array.from({ length: endWeek - startWeek + 1 }, (_, i) => `"${location.weekCounts?.[i + 1] || 0}"`),
         `"${location.monthCount ?? 0} / ${location.maxFilesPerMonth || 560}"`,
         `"${location.monthStatus || 'Open'}"`
       ]);
@@ -877,7 +877,7 @@ export const ReportsView: React.FC = () => {
                           {(() => {
                             const { startWeek, endWeek } = getMonthWeekRange(storageFilters.year, storageFilters.month);
                             return Array.from({ length: endWeek - startWeek + 1 }, (_, i) => (
-                              <td key={`week-${startWeek + i}`} className="px-3 py-2 font-mono">{location.weekCounts?.[startWeek + i] || 0}</td>
+                              <td key={`week-${startWeek + i}`} className="px-3 py-2 font-mono">{location.weekCounts?.[i + 1] || 0}</td>
                             ));
                           })()}
                           <td className="px-3 py-2 font-mono font-bold">{location.monthCount ?? 0} / {location.maxFilesPerMonth || 560}</td>

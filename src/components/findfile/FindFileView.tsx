@@ -11,7 +11,7 @@ import StatusBadge from '../common/StatusBadge';
 import StatusFilterBar from '../common/StatusFilterBar';
 import { RecordWorkflowStatus, RECORD_STATUSES, MISSING_BIN_MESSAGE, deriveWorkflowStatus } from '../../constants/recordStatus';
 import { errorMessage } from '../../services/api';
-import { getMonthWeekRange, MAX_FILES_PER_WEEK, getContinuousWeek, getYearMonthWeek, parseUniqueCode, formatBinCodeRange } from '../common/utils';
+import { getMonthWeekRange, MAX_FILES_PER_WEEK, getContinuousWeek, getYearMonthWeek, parseUniqueCode, formatBinCodeRange, monthWeekToContinuous } from '../common/utils';
 import {
   Search,
   FolderMinus,
@@ -294,11 +294,12 @@ export const FindFileView: React.FC = () => {
       const inboundBorrowedCount = inboundAllFiles.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
 
       // Build weeks for this month (continuous calendar weeks W01-W52)
-      const { startWeek, endWeek } = getMonthWeekRange(year, month);
+      const { startWeek, endWeek, weeksInMonth: weeksCount } = getMonthWeekRange(year, month);
       const weeksInMonth = Array.from({ length: endWeek - startWeek + 1 }, (_, i) => startWeek + i);
+      // Convert stored month-relative archive_week (1..4) to continuous week for display grouping
       const inboundWeeks = weeksInMonth.map(week => {
-        const weekAll = inboundAllFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
-        const weekMatched = inboundMatchedFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
+        const weekAll = inboundAllFiles.filter(f => monthWeekToContinuous(f.archiveWeek || 1, year, month) === week).sort(sortByUniqueCode);
+        const weekMatched = inboundMatchedFiles.filter(f => monthWeekToContinuous(f.archiveWeek || 1, year, month) === week).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
         const binCode = formatBinCode('Inbound', year, month, week);
         return {
@@ -312,9 +313,9 @@ export const FindFileView: React.FC = () => {
         };
       });
 
-      const inboundMaxFilesPerMonth = weeksInMonth.length * MAX_FILES_PER_WEEK;
+      const inboundMaxFilesPerMonth = weeksCount * MAX_FILES_PER_WEEK;
       const inboundIsArchived = inboundAllFiles.length >= inboundMaxFilesPerMonth || weeksInMonth.every(w =>
-        inboundAllFiles.filter(f => (f.archiveWeek || 1) === w).length >= MAX_FILES_PER_WEEK
+        inboundAllFiles.filter(f => monthWeekToContinuous(f.archiveWeek || 1, year, month) === w).length >= MAX_FILES_PER_WEEK
       );
 
       inboundTrack.months.push({
@@ -352,8 +353,8 @@ export const FindFileView: React.FC = () => {
       const outStartEnd = getMonthWeekRange(year, month);
       const outWeeksInMonth = Array.from({ length: outStartEnd.endWeek - outStartEnd.startWeek + 1 }, (_, i) => outStartEnd.startWeek + i);
       const outboundWeeks = outWeeksInMonth.map(week => {
-        const weekAll = outboundAllFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
-        const weekMatched = outboundMatchedFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
+        const weekAll = outboundAllFiles.filter(f => monthWeekToContinuous(f.archiveWeek || 1, year, month) === week).sort(sortByUniqueCode);
+        const weekMatched = outboundMatchedFiles.filter(f => monthWeekToContinuous(f.archiveWeek || 1, year, month) === week).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
         const binCode = formatBinCode('Outbound', year, month, week);
         return {
