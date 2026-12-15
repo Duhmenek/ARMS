@@ -517,7 +517,8 @@ export const FindFileView: React.FC = () => {
     const parsed = parseUniqueCode(code);
     const trackType = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
     if (parsed) {
-      return formatBinCodeRange(trackType, parsed.year, getYearMonthWeek(parsed.week, parsed.year).month);
+      // 8-digit legacy codes carry their month explicitly; 9-digit codes derive it from the week.
+      return formatBinCodeRange(trackType, parsed.year, parsed.month ?? getYearMonthWeek(parsed.week, parsed.year).month);
     }
     if (file.archiveYear != null && file.archiveMonth != null && file.archiveWeek != null) {
       return formatBinCodeRange(trackType, file.archiveYear, file.archiveMonth);
@@ -541,7 +542,7 @@ export const FindFileView: React.FC = () => {
     const code = resolvedBinCode(file);
     if (!code) return null;
     const location = resolvedBinLocation(file);
-    return location ? `${location.zone}-${location.shelf}-${location.folder}` : `Auto BIN: ${code}`;
+    return location ? `${location.zone}-${location.shelf}-${location.folder}` : code;
   };
 
   const archivePendingFile = async (file: FileRecord) => {

@@ -71,15 +71,29 @@ export function getYearMonthWeek(week: number, year: number): { year: number; mo
   return { year, month: 12, week };
 }
 
-/** Parse the 9-digit unique code YYWWSSSSS (e.g. 265100016 -> 2026 / W51 / seq 16). */
-export function parseUniqueCode(value: string | null | undefined): { year: number; week: number; sequence: number } | null {
+/**
+ * Parse a unique code into its year/week/sequence parts.
+ * 9-digit YYWWSSSSS (e.g. 265100016 -> 2026 / W51 / seq 16), or
+ * 8-digit legacy YYMMWWSS (e.g. 26124904 -> 2026 / month 12 / W49 / seq 4).
+ */
+export function parseUniqueCode(value: string | null | undefined): { year: number; week: number; sequence: number; month?: number } | null {
   const text = String(value ?? '').trim();
-  if (!/^\d{9}$/.test(text)) return null;
-  const year = 2000 + Number(text.slice(0, 2));
-  const week = Number(text.slice(2, 4));
-  const sequence = Number(text.slice(4));
-  if (week < 1 || week > 52) return null;
-  return { year, week, sequence };
+  if (/^\d{9}$/.test(text)) {
+    const year = 2000 + Number(text.slice(0, 2));
+    const week = Number(text.slice(2, 4));
+    const sequence = Number(text.slice(4));
+    if (week < 1 || week > 52) return null;
+    return { year, week, sequence };
+  }
+  if (/^\d{8}$/.test(text)) {
+    const year = 2000 + Number(text.slice(0, 2));
+    const month = Number(text.slice(2, 4));
+    const week = Number(text.slice(4, 6));
+    const sequence = Number(text.slice(6));
+    if (month < 1 || month > 12 || week < 1 || week > 52) return null;
+    return { year, week, sequence, month };
+  }
+  return null;
 }
 
 /** Month folder code for a track, e.g. INB2612W49-W52. */
@@ -109,7 +123,8 @@ export function resolveDesignatedBinCode(
   const trackType: 'Inbound' | 'Outbound' = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
   if (parsed) {
     const { year, week } = parsed;
-    const month = getYearMonthWeek(week, year).month;
+    // 8-digit legacy codes carry their month explicitly; 9-digit codes derive it from the week.
+    const month = parsed.month ?? getYearMonthWeek(week, year).month;
     return formatBinCodeRange(trackType, year, month);
   }
   if (file.archiveYear != null && file.archiveMonth != null && file.archiveWeek != null) {

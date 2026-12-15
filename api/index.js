@@ -14,7 +14,7 @@ import {
   recordSelect, hydrateRecords, recordView,
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
   formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId, normalizeStatus,
-  resolveBinFromUniqueCode, weekTrackForDate,
+  resolveBinFromUniqueCode, weekTrackForDate, allocateMonthSlot,
   RECORD_STATUSES, legacyStatusToRecordStatus, assertRecordStatusTransition,
   supportsRecordStatus,
   applyNoStoreHeaders,

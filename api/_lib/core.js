@@ -416,15 +416,29 @@ export function monthLabel(year, month) {
   return new Date(Number(year), Number(month) - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
 }
 
-/** Parse the 9-digit unique code YYWWSSSSS (e.g. 265100016 -> 2026 / W51 / seq 16). */
+/**
+ * Parse a unique code into its year/week/sequence parts.
+ * 9-digit YYWWSSSSS (e.g. 265100016 -> 2026 / W51 / seq 16), or
+ * 8-digit legacy YYMMWWSS (e.g. 26124904 -> 2026 / month 12 / W49 / seq 4).
+ */
 export function parseUniqueCode(value) {
   const text = String(value ?? '').trim();
-  if (!/^\d{9}$/.test(text)) return null;
-  const year = 2000 + Number(text.slice(0, 2));
-  const week = Number(text.slice(2, 4));
-  const sequence = Number(text.slice(4));
-  if (week < 1 || week > 52) return null;
-  return { year, week, sequence };
+  if (/^\d{9}$/.test(text)) {
+    const year = 2000 + Number(text.slice(0, 2));
+    const week = Number(text.slice(2, 4));
+    const sequence = Number(text.slice(4));
+    if (week < 1 || week > 52) return null;
+    return { year, week, sequence };
+  }
+  if (/^\d{8}$/.test(text)) {
+    const year = 2000 + Number(text.slice(0, 2));
+    const month = Number(text.slice(2, 4));
+    const week = Number(text.slice(4, 6));
+    const sequence = Number(text.slice(6));
+    if (month < 1 || month > 12 || week < 1 || week > 52) return null;
+    return { year, week, sequence, month };
+  }
+  return null;
 }
 
 /** Map a continuous week number (1-52) back to its month under the fixed distribution. */
@@ -448,7 +462,8 @@ export async function resolveBinFromUniqueCode(uniqueCode, transactionType, opti
   if (!parsed) return { bin: null, binId: null, slot: null };
   const trackType = transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
   const { year, week, sequence } = parsed;
-  const month = monthForWeek(week);
+  // 8-digit legacy codes carry their month explicitly; 9-digit codes derive it from the week.
+  const month = parsed.month ?? monthForWeek(week);
   const { startWeek, endWeek } = getMonthWeekRange(year, month);
   const binCode = `${getTrackPrefix(trackType)}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
   const slot = { year, month, week, sequence };
