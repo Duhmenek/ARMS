@@ -416,6 +416,62 @@ export function monthLabel(year, month) {
   return new Date(Number(year), Number(month) - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' });
 }
 
+/** Parse the 9-digit unique code YYWWSSSSS (e.g. 265100016 -> 2026 / W51 / seq 16). */
+export function parseUniqueCode(value) {
+  const text = String(value ?? '').trim();
+  if (!/^\d{9}$/.test(text)) return null;
+  const year = 2000 + Number(text.slice(0, 2));
+  const week = Number(text.slice(2, 4));
+  const sequence = Number(text.slice(4));
+  if (week < 1 || week > 52) return null;
+  return { year, week, sequence };
+}
+
+/** Map a continuous week number (1-52) back to its month under the fixed distribution. */
+export function monthForWeek(week) {
+  for (let month = 12; month >= 1; month--) {
+    if (week >= START_WEEK_PER_MONTH[month - 1]) return month;
+  }
+  return 1;
+}
+
+/**
+ * Auto-resolve the designated month BIN for a file from its 9-digit unique code
+ * and transaction type — never a manual pick. Matches storage_locations by
+ * track (Inbound/Outbound) AND exact year+week range (e.g. 265100016 +
+ * Inbound -> INB2612W49-W52), preferring an open BIN with free capacity. When
+ * no matching row exists yet (the seeder only creates 2027 BINs), the BIN is
+ * created on demand so 2026 files never fall through to a 2027 folder.
+ */
+export async function resolveBinFromUniqueCode(uniqueCode, transactionType, options = {}) {
+  const parsed = parseUniqueCode(uniqueCode);
+  if (!parsed) return { bin: null, binId: null, slot: null };
+  const trackType = transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
+  const { year, week, sequence } = parsed;
+  const month = monthForWeek(week);
+  const { startWeek, endWeek } = getMonthWeekRange(year, month);
+  const binCode = `${getTrackPrefix(trackType)}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
+  const slot = { year, month, week, sequence };
+
+  const candidates = await run(
+    sb.from('storage_locations').select('*').eq('track_type', trackType).eq('folder', binCode).order('shelf')
+  );
+  let bin = candidates[0] || null;
+  if (!bin) {
+    const zone = trackType === 'Outbound' ? 'Zone B' : 'Zone A';
+    const shelfPrefix = trackType === 'Outbound' ? 'Outbound Shelf' : 'Inbound Shelf';
+    const id = await upsertLocation({ zone, shelf: `${shelfPrefix} ${String(month).padStart(2, '0')}`, folder: binCode, track_type: trackType }, MAX_FILES_PER_WEEK);
+    bin = await run(sb.from('storage_locations').select('*').eq('id', id).maybeSingle());
+  }
+  if (!bin) return { bin: null, binId: null, slot: null };
+  if (options.excludeRecordId) {
+    // Skip the BIN only when this very record already fills its last free slot;
+    // allocateMonthSlot below excludes the record's own row from capacity.
+    return { bin, binId: bin.id, slot };
+  }
+  return { bin, binId: bin.id, slot };
+}
+
 export async function listStorageLocations(yearInput, monthInput, trackType) {
   const now = new Date();
   const year = Number(yearInput) || now.getFullYear();

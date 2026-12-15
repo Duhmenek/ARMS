@@ -650,6 +650,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLogEntries((prev) => (prev.some((e) => e.id === saved.id) ? prev.map((e) => (e.id === saved.id ? saved : e)) : prev));
       // When the lite archive path materializes the physical record server-side,
       // the 15s poll + server response adoption reconciles the files list.
+      if (status === 'archived') {
+        // Pull in the materialized records row, the auto-routed BIN, and the
+        // (possibly newly created) storage_locations row right away so Find
+        // File shows the newly archived file under its month folder.
+        refreshData().catch(() => {});
+      }
       showToast(`Status updated: ${saved.uniqueCode || id} → ${status}`);
       return saved;
     } catch (error) {
@@ -677,6 +683,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const saved = await api<FileRecord>(`/private/records/${encodeURIComponent(id)}/status`, json('POST', { status, binId: binId ?? undefined, reason }));
       setFiles((prev) => prev.map((f) => (f.id === saved.id ? saved : f)));
+      if (status === 'archived') {
+        // Pull in the auto-routed BIN and any newly created storage_locations
+        // row right away so Find File shows the newly archived file under its
+        // month folder without waiting for the 15s poll.
+        refreshData().catch(() => {});
+      }
       showToast(`Status updated: ${saved.armsRef || id} → ${status}`);
       return saved;
     } catch (error) {

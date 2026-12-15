@@ -14,7 +14,8 @@ import {
   recordSelect, hydrateRecords, recordView,
   listStorageLocations, upsertLocation, saveRecord, refreshMonthBinStatus,
   formatSlotLabel, nextLogUniqueCode, importMaterialsFromXlsx, normalizeBinId, normalizeStatus,
-  RECORD_STATUSES, legacyStatusToRecordStatus, assertRecordStatusTransition, weekTrackForDate,
+  resolveBinFromUniqueCode, weekTrackForDate,
+  RECORD_STATUSES, legacyStatusToRecordStatus, assertRecordStatusTransition,
   supportsRecordStatus,
   applyNoStoreHeaders,
 } from './_lib/core.js';
@@ -369,9 +370,16 @@ export default async function handler(req, res) {
       const fromStatus = legacyStatusToRecordStatus(row);
       let binId = normalizeBinId(input?.binId ?? input?.locationId) || row.location_id || null;
       let bin = null;
+      let autoSlot = null;
       if (binId) {
         bin = await run(sb.from('storage_locations').select('*').eq('id', binId).maybeSingle());
         if (!bin) binId = null;
+      }
+      if (!binId && toStatus === 'archived') {
+        // Auto-routing: the system, never the user, picks the designated BIN
+        // from the 9-digit unique code (YYWWSSSSS) and transaction type.
+        const resolved = await resolveBinFromUniqueCode(row.arms_ref, row.transaction_type);
+        if (resolved.binId) { binId = resolved.binId; bin = resolved.bin; autoSlot = resolved.slot; }
       }
       if (!RECORD_STATUSES.includes(toStatus)) {
         return json(res, 400, { error: `Invalid record status: ${toStatus || '(missing)'}` });
@@ -396,8 +404,8 @@ export default async function handler(req, res) {
           const sameSlot = binId && row.location_id === binId && row.archive_year && row.archive_month && row.archive_week && row.file_sequence;
           const slot = !binId
             ? { year: null, month: null, week: null, sequence: null }
-            : sameSlot
-              ? { year: row.archive_year, month: row.archive_month, week: row.archive_week, sequence: row.file_sequence }
+            : autoSlot
+              ? await allocateMonthSlot(binId, row.id, { year: autoSlot.year, month: autoSlot.month, week: autoSlot.week, sequence: null })
               : await allocateMonthSlot(binId, row.id, weekTrackForDate(row.gr_date));
           const locationCode = bin ? `${bin.zone}-${bin.shelf}-${bin.folder}` : '';
           await run(sb.from('records').update({
@@ -709,9 +717,16 @@ export default async function handler(req, res) {
       // entry's existing assignment. A stale BIN id degrades to unassigned.
       let binId = normalizeBinId(input?.binId ?? input?.locationId) || prior.storage_location_id || null;
       let bin = null;
+      let autoSlot = null;
       if (binId) {
         bin = await run(sb.from('storage_locations').select('*').eq('id', binId).maybeSingle());
         if (!bin) binId = null;
+      }
+      if (!binId && toStatus === 'archived') {
+        // Auto-routing: the system, never the user, picks the designated BIN
+        // from the 9-digit unique code (YYWWSSSSS) and transaction type.
+        const resolved = await resolveBinFromUniqueCode(prior.unique_code, prior.transaction_type);
+        if (resolved.binId) { binId = resolved.binId; bin = resolved.bin; autoSlot = resolved.slot; }
       }
       if (!RECORD_STATUSES.includes(toStatus)) {
         return json(res, 400, { error: `Invalid record status: ${toStatus || '(missing)'}` });
@@ -742,7 +757,9 @@ export default async function handler(req, res) {
             existingRecord.archive_year && existingRecord.archive_month && existingRecord.archive_week && existingRecord.file_sequence;
           const slot = sameSlot
             ? { year: existingRecord.archive_year, month: existingRecord.archive_month, week: existingRecord.archive_week, sequence: existingRecord.file_sequence }
-            : await allocateMonthSlot(binId, recordId, weekTrackForDate(prior.gr_date));
+            : autoSlot
+              ? await allocateMonthSlot(binId, recordId, { year: autoSlot.year, month: autoSlot.month, week: autoSlot.week, sequence: null })
+              : await allocateMonthSlot(binId, recordId, weekTrackForDate(prior.gr_date));
           await run(sb.from('log_entries').update({
             ...statusPatch,
             status: 'Archived', archived_at: stamp,
@@ -755,6 +772,7 @@ export default async function handler(req, res) {
             material_number: prior.material_number, material_description: prior.material_description,
             vam_number: prior.vam_number, num_packages: 0,
             operator: prior.operator, encoder: auth.user.name, plate_number: prior.plate_number,
+            physical_status: existingRecord?.physical_status === 'Borrowed' ? 'Borrowed' : 'Stored',
             remarks: prior.remarks || '', status: 'Available', archive_status: 'Archived',
             assigned_custodian: auth.user.name, custodian: auth.user.name,
             location_id: binId, location_code: bin ? `${bin.zone}-${bin.shelf}-${bin.folder}` : '',

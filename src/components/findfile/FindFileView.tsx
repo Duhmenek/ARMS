@@ -11,7 +11,7 @@ import StatusBadge from '../common/StatusBadge';
 import StatusFilterBar from '../common/StatusFilterBar';
 import { RecordWorkflowStatus, RECORD_STATUSES, MISSING_BIN_MESSAGE, deriveWorkflowStatus } from '../../constants/recordStatus';
 import { errorMessage } from '../../services/api';
-import { getMonthWeekRange, MAX_FILES_PER_WEEK, getContinuousWeek, getYearMonthWeek } from '../common/utils';
+import { getMonthWeekRange, MAX_FILES_PER_WEEK, getContinuousWeek, getYearMonthWeek, parseUniqueCode, formatBinCodeRange } from '../common/utils';
 import {
   Search,
   FolderMinus,
@@ -88,14 +88,6 @@ const formatBinCode = (trackType: 'Inbound' | 'Outbound', year: number, month: n
   return `${prefix}${yearStr}${monthStr}W${weekStr}`;
 };
 
-const formatBinCodeRange = (trackType: 'Inbound' | 'Outbound', year: number, month: number) => {
-  const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
-  const yearStr = String(year).slice(-2);
-  const monthStr = String(month).padStart(2, '0');
-  const { startWeek, endWeek } = getMonthWeekRange(year, month);
-  return `${prefix}${yearStr}${monthStr}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
-};
-
 const formatTimestamp = (value?: string) => {
   if (!value) return '';
   const normalized = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
@@ -139,8 +131,6 @@ export const FindFileView: React.FC = () => {
   const [workflowFilter, setWorkflowFilter] = useState<RecordWorkflowStatus | 'all'>('all');
   const [busyArchiveIds, setBusyArchiveIds] = useState<Record<string, boolean>>({});
   const [bulkArchiving, setBulkArchiving] = useState(false);
-  // Inline BIN choices for queued pending-for-archive files (keyed by file id).
-  const [binSelections, setBinSelections] = useState<Record<string, string>>({});
 
   /** Derived workflow status for a file (explicit record_status first, legacy fallback). */
   const workflowStatusOf = (file: FileRecord): RecordWorkflowStatus | null =>
@@ -253,11 +243,15 @@ export const FindFileView: React.FC = () => {
 
   // Build Level 1: Track Folders (Inbound/Outbound)
   const trackFolders = useMemo<TrackFolder[]>(() => {
-    const now = new Date();
-    const curYear = now.getFullYear();
-    
-    // Only 2027 months (Jan-Dec)
-    const months2027 = Array.from({ length: 12 }, (_, i) => i + 1); // 1-12
+    // Years with archive activity, oldest first. December 2026 (W49-W52) must
+    // always appear BEFORE the 2027 folders so 2026 codes (2650xxxxx-2652xxxxx)
+    // are never misrouted into 2027 BINs.
+    const activeYears = new Set<number>([2026, 2027]);
+    for (const file of files) {
+      const year = file.archiveYear ?? (file.archivedLogEntry?.uniqueCode || file.armsRef ? parseUniqueCode(file.archivedLogEntry?.uniqueCode || file.armsRef)?.year : null);
+      if (year) activeYears.add(year);
+    }
+    const years = Array.from(activeYears).sort((a, b) => a - b);
 
     const inboundTrack: TrackFolder = {
       trackType: 'Inbound',
@@ -281,31 +275,32 @@ export const FindFileView: React.FC = () => {
       months: []
     };
 
-    // Build months for each track
-    for (const month of months2027) {
+    for (const year of years) {
+      const months = Array.from({ length: 12 }, (_, i) => i + 1);
+      for (const month of months) {
       const monthStr = String(month).padStart(2, '0');
-      
+
       // Inbound months
       const inboundLocation = storageLocations.find(l =>
-        l.track_type === 'Inbound' && l.shelf === `Inbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Inbound', 2027, month)
+        l.track_type === 'Inbound' && l.shelf === `Inbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Inbound', year, month)
       );
-      const inboundFiles = files.filter(f => 
-        f.location.trackType === 'Inbound' && f.archiveYear === 2027 && f.archiveMonth === month
+      const inboundFiles = files.filter(f =>
+        f.location.trackType === 'Inbound' && f.archiveYear === year && f.archiveMonth === month
       );
-      const inboundMatchedFiles = filteredFiles.filter(f => 
-        f.location.trackType === 'Inbound' && f.archiveYear === 2027 && f.archiveMonth === month
+      const inboundMatchedFiles = filteredFiles.filter(f =>
+        f.location.trackType === 'Inbound' && f.archiveYear === year && f.archiveMonth === month
       );
       const inboundAllFiles = inboundFiles;
       const inboundBorrowedCount = inboundAllFiles.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
 
       // Build weeks for this month (continuous calendar weeks W01-W52)
-      const { startWeek, endWeek } = getMonthWeekRange(2027, month);
+      const { startWeek, endWeek } = getMonthWeekRange(year, month);
       const weeksInMonth = Array.from({ length: endWeek - startWeek + 1 }, (_, i) => startWeek + i);
       const inboundWeeks = weeksInMonth.map(week => {
         const weekAll = inboundAllFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const weekMatched = inboundMatchedFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
-        const binCode = formatBinCode('Inbound', 2027, month, week);
+        const binCode = formatBinCode('Inbound', year, month, week);
         return {
           week,
           label: binCode,
@@ -323,14 +318,14 @@ export const FindFileView: React.FC = () => {
       );
 
       inboundTrack.months.push({
-        key: `Inbound:2027:${month}`,
+        key: `Inbound:${year}:${month}`,
         locationId: inboundLocation?.id || '',
         trackType: 'Inbound',
-        year: 2027,
+        year,
         month,
-        monthYearLabel: formatMonthYear(2027, month),
+        monthYearLabel: formatMonthYear(year, month),
         binLabel: `Zone A / Inbound Shelf ${monthStr} / W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`,
-        binCode: formatBinCodeRange('Inbound', 2027, month),
+        binCode: formatBinCodeRange('Inbound', year, month),
         allFiles: inboundAllFiles,
         matchedFiles: inboundMatchedFiles,
         isArchived: inboundIsArchived,
@@ -342,25 +337,25 @@ export const FindFileView: React.FC = () => {
 
       // Outbound months
       const outboundLocation = storageLocations.find(l =>
-        l.track_type === 'Outbound' && l.shelf === `Outbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Outbound', 2027, month)
+        l.track_type === 'Outbound' && l.shelf === `Outbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Outbound', year, month)
       );
-      const outboundFiles = files.filter(f => 
-        f.location.trackType === 'Outbound' && f.archiveYear === 2027 && f.archiveMonth === month
+      const outboundFiles = files.filter(f =>
+        f.location.trackType === 'Outbound' && f.archiveYear === year && f.archiveMonth === month
       );
-      const outboundMatchedFiles = filteredFiles.filter(f => 
-        f.location.trackType === 'Outbound' && f.archiveYear === 2027 && f.archiveMonth === month
+      const outboundMatchedFiles = filteredFiles.filter(f =>
+        f.location.trackType === 'Outbound' && f.archiveYear === year && f.archiveMonth === month
       );
       const outboundAllFiles = outboundFiles;
       const outboundBorrowedCount = outboundAllFiles.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
 
       // Build weeks for this month (continuous calendar weeks W01-W52)
-      const outStartEnd = getMonthWeekRange(2027, month);
+      const outStartEnd = getMonthWeekRange(year, month);
       const outWeeksInMonth = Array.from({ length: outStartEnd.endWeek - outStartEnd.startWeek + 1 }, (_, i) => outStartEnd.startWeek + i);
       const outboundWeeks = outWeeksInMonth.map(week => {
         const weekAll = outboundAllFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const weekMatched = outboundMatchedFiles.filter(f => (f.archiveWeek || 1) === week).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
-        const binCode = formatBinCode('Outbound', 2027, month, week);
+        const binCode = formatBinCode('Outbound', year, month, week);
         return {
           week,
           label: binCode,
@@ -378,14 +373,14 @@ export const FindFileView: React.FC = () => {
       );
 
       outboundTrack.months.push({
-        key: `Outbound:2027:${month}`,
+        key: `Outbound:${year}:${month}`,
         locationId: outboundLocation?.id || '',
         trackType: 'Outbound',
-        year: 2027,
+        year,
         month,
-        monthYearLabel: formatMonthYear(2027, month),
+        monthYearLabel: formatMonthYear(year, month),
         binLabel: `Zone B / Outbound Shelf ${monthStr} / W${String(outStartEnd.startWeek).padStart(2, '0')}-W${String(outStartEnd.endWeek).padStart(2, '0')}`,
-        binCode: formatBinCodeRange('Outbound', 2027, month),
+        binCode: formatBinCodeRange('Outbound', year, month),
         allFiles: outboundAllFiles,
         matchedFiles: outboundMatchedFiles,
         isArchived: outboundIsArchived,
@@ -394,11 +389,12 @@ export const FindFileView: React.FC = () => {
         maxFilesPerMonth: outboundMaxFilesPerMonth,
         weeks: outboundWeeks
       });
+      }
     }
 
-    // Sort months: ascending (Jan -> Dec)
-    inboundTrack.months.sort((a, b) => a.month - b.month);
-    outboundTrack.months.sort((a, b) => a.month - b.month);
+    // Sort months: ascending year then month (2026 Dec -> 2027 Jan -> ...)
+    inboundTrack.months.sort((a, b) => a.year - b.year || a.month - b.month);
+    outboundTrack.months.sort((a, b) => a.year - b.year || a.month - b.month);
 
     return [inboundTrack, outboundTrack];
   }, [files, filteredFiles, storageLocations, filterBin, filterTrackType]);
@@ -511,51 +507,47 @@ export const FindFileView: React.FC = () => {
   // ---------------------------------------------------------------------
   // Pending-for-archive actions (workflow: pending_archive -> archived)
   // ---------------------------------------------------------------------
-  /** Designated BIN id for a queued file: its saved BIN first, then the inline pick, then auto-resolve from archive info. */
-  const resolvedBinId = (file: FileRecord): string | null => {
-    // 1. Check for saved BIN (already filed once)
-    const saved = file.location?.id;
-    if (saved && storageLocations.some((l) => l.id === saved)) return saved;
-    // 2. Check for manual BIN pick
-    const picked = binSelections[file.id];
-    if (picked && storageLocations.some((l) => l.id === picked)) return picked;
-    // 3. Auto-resolve from archive info (YYWWSSSSS -> BIN code)
+  /**
+   * Auto-resolved designated BIN folder code (e.g. INB2612W49-W52) for a queued
+   * file, derived strictly from its 9-digit unique code (YYWWSSSSS) and
+   * transaction type. The system picks the BIN; users never do.
+   */
+  const resolvedBinCode = (file: FileRecord): string | null => {
+    const code = file.archivedLogEntry?.uniqueCode || file.armsRef;
+    const parsed = parseUniqueCode(code);
+    const trackType = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
+    if (parsed) {
+      return formatBinCodeRange(trackType, parsed.year, getYearMonthWeek(parsed.week, parsed.year).month);
+    }
     if (file.archiveYear != null && file.archiveMonth != null && file.archiveWeek != null) {
-      const trackType = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
-      const targetWeek = file.archiveWeek;
-      const yearStr = String(file.archiveYear).slice(-2);
-      const monthStr = String(file.archiveMonth).padStart(2, '0');
-      const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
-      // Find location where track_type matches and folder contains the target week
-      const location = storageLocations.find((l) => {
-        const trackMatches = (l.track_type === 'Inbound' || l.track_type === 'Outbound') &&
-          l.track_type === trackType;
-        if (!trackMatches) return false;
-        // Folder format: PREFIXYYMMW##-W## (e.g., INB2701W01-W04)
-        const folderMatch = l.folder.match(new RegExp(`${prefix}${yearStr}${monthStr}W(\\d+)-W(\\d+)`));
-        if (!folderMatch) return false;
-        const startWeek = parseInt(folderMatch[1], 10);
-        const endWeek = parseInt(folderMatch[2], 10);
-        return targetWeek >= startWeek && targetWeek <= endWeek;
-      });
-      if (location) return location.id;
+      return formatBinCodeRange(trackType, file.archiveYear, file.archiveMonth);
     }
     return null;
   };
 
-  /** zone-shelf-folder label for a queued file's designated BIN, or null. */
+  /** Zone/shelf/folder location matching the auto-resolved BIN code, or null. */
+  const resolvedBinLocation = (file: FileRecord) => {
+    const code = resolvedBinCode(file);
+    if (!code) return null;
+    const trackType = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
+    return storageLocations.find((l) => l.track_type === trackType && l.folder === code) || null;
+  };
+
+  /** Kept for the row's saved location id (already-filed files); null when unfiled. */
+  const resolvedBinId = (file: FileRecord): string | null => resolvedBinLocation(file)?.id ?? file.location?.id ?? null;
+
+  /** zone-shelf-folder label for a queued file's auto-designated BIN, or the folder code itself. */
   const resolvedBinLabel = (file: FileRecord): string | null => {
-    const id = resolvedBinId(file);
-    if (!id) return null;
-    const location = storageLocations.find((l) => l.id === id);
-    return location ? `${location.zone}-${location.shelf}-${location.folder}` : null;
+    const code = resolvedBinCode(file);
+    if (!code) return null;
+    const location = resolvedBinLocation(file);
+    return location ? `${location.zone}-${location.shelf}-${location.folder}` : `Auto BIN: ${code}`;
   };
 
   const archivePendingFile = async (file: FileRecord) => {
-    const binId = resolvedBinId(file);
     setBusyArchiveIds((prev) => ({ ...prev, [file.id]: true }));
     try {
-      await setRecordStatus(file.id, 'archived', binId ?? null);
+      await setRecordStatus(file.id, 'archived', resolvedBinId(file) ?? null);
     } catch (error) {
       showToast(errorMessage(error) || MISSING_BIN_MESSAGE);
     } finally {
@@ -563,19 +555,18 @@ export const FindFileView: React.FC = () => {
     }
   };
 
-  /** Archives every queued file that already has a designated BIN, in one pass. */
+  /** Archives every queued file in one pass; the backend auto-routes each one. */
   const archiveAllPending = async () => {
-    const targets = pendingArchiveFiles.filter((file) => resolvedBinId(file));
-    if (targets.length === 0) {
-      showToast(MISSING_BIN_MESSAGE);
+    if (pendingArchiveFiles.length === 0) {
+      showToast('No files are queued for archive');
       return;
     }
     setBulkArchiving(true);
     let archived = 0;
     const failures: string[] = [];
-    for (const file of targets) {
+    for (const file of pendingArchiveFiles) {
       try {
-        await setRecordStatus(file.id, 'archived', resolvedBinId(file)!);
+        await setRecordStatus(file.id, 'archived', resolvedBinId(file) ?? null);
         archived += 1;
       } catch (error) {
         failures.push(`${file.armsRef}: ${errorMessage(error) || 'failed'}`);
@@ -584,7 +575,7 @@ export const FindFileView: React.FC = () => {
     setBulkArchiving(false);
     showToast(
       failures.length > 0
-        ? `Archived ${archived} of ${targets.length}. ${failures.slice(0, 3).join(' | ')}`
+        ? `Archived ${archived} of ${pendingArchiveFiles.length}. ${failures.slice(0, 3).join(' | ')}`
         : `Archived ${archived} file${archived === 1 ? '' : 's'} into their designated BINs`
     );
   };
@@ -814,7 +805,7 @@ export const FindFileView: React.FC = () => {
                 {activeTrackFolder.trackType === 'Outbound' ? 'OUT' : 'INB'} Track
               </span>
               <h3 className="font-heading text-2xl font-black uppercase tracking-wide" style={{ color: activeTrackFolder.color }}>
-                {activeTrackFolder.label} — 12 Month Folders (2027)
+                {activeTrackFolder.label} — {activeTrackFolder.months.length} Month Folders
               </h3>
             </div>
             <p className="mt-1 text-xs text-slate-600">
@@ -1485,11 +1476,11 @@ export const FindFileView: React.FC = () => {
               <button
                 onClick={archiveAllPending}
                 disabled={bulkArchiving}
-                title="Archive all files that have designated BINs"
+                title="Archive all queued files into their system-designated BINs"
                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 transition-colors"
               >
                 <Archive className="h-3.5 w-3.5" />
-                <span>{bulkArchiving ? 'Archiving…' : 'Archive with BIN'}</span>
+                <span>{bulkArchiving ? 'Archiving…' : 'Archive All with BIN'}</span>
               </button>
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5">
@@ -1510,7 +1501,6 @@ export const FindFileView: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {pendingArchiveFiles.map((file) => {
                   const busy = Boolean(busyArchiveIds[file.id]) || bulkArchiving;
-                  const binId = resolvedBinId(file);
                   const binLabel = resolvedBinLabel(file);
                   return (
                     <tr key={file.id} className="hover:bg-slate-50 transition-colors">
@@ -1523,22 +1513,17 @@ export const FindFileView: React.FC = () => {
                       </td>
                       <td className="px-4 py-2.5 text-sm">
                         {binLabel ? (
-                          <span className="font-mono text-slate-700">{binLabel}</span>
-                        ) : (
-                          <select
-                            value={binSelections[file.id] || ''}
-                            onChange={(e) => setBinSelections((prev) => ({ ...prev, [file.id]: e.target.value }))}
-                            disabled={busy}
-                            className="max-w-[11rem] px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0A5C1D] disabled:opacity-60"
-                            title="Assign a designated storage BIN"
+                          <span
+                            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200"
+                            title="System-assigned target BIN (from the 9-digit unique code)"
                           >
-                            <option value="">Select BIN…</option>
-                            {storageLocations.map((location) => (
-                              <option key={location.id} value={location.id}>
-                                {location.zone}-{location.shelf}-{location.folder}
-                              </option>
-                            ))}
-                          </select>
+                            <Archive className="h-3 w-3" />
+                            Auto BIN: {binLabel}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                            Unresolvable code — cannot auto-route
+                          </span>
                         )}
                       </td>
                       <td className="px-4 py-2.5 text-right">
@@ -1554,12 +1539,12 @@ export const FindFileView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => archivePendingFile(file)}
-                            disabled={busy || !binId}
-                            title={binId ? 'Archive into the designated BIN' : MISSING_BIN_MESSAGE}
+                            disabled={busy}
+                            title="Archive with BIN — the system routes the file into its designated BIN"
                             className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors"
                           >
                             <Archive className="h-3.5 w-3.5" />
-                            {busy ? 'Archiving…' : 'Archive'}
+                            {busy ? 'Archiving…' : 'Archive with BIN'}
                           </button>
                         </div>
                       </td>

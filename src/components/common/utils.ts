@@ -71,6 +71,53 @@ export function getYearMonthWeek(week: number, year: number): { year: number; mo
   return { year, month: 12, week };
 }
 
+/** Parse the 9-digit unique code YYWWSSSSS (e.g. 265100016 -> 2026 / W51 / seq 16). */
+export function parseUniqueCode(value: string | null | undefined): { year: number; week: number; sequence: number } | null {
+  const text = String(value ?? '').trim();
+  if (!/^\d{9}$/.test(text)) return null;
+  const year = 2000 + Number(text.slice(0, 2));
+  const week = Number(text.slice(2, 4));
+  const sequence = Number(text.slice(4));
+  if (week < 1 || week > 52) return null;
+  return { year, week, sequence };
+}
+
+/** Month folder code for a track, e.g. INB2612W49-W52. */
+export function formatBinCodeRange(trackType: 'Inbound' | 'Outbound', year: number, month: number): string {
+  const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
+  const { startWeek, endWeek } = getMonthWeekRange(year, month);
+  return `${prefix}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(startWeek).padStart(2, '0')}-W${String(endWeek).padStart(2, '0')}`;
+}
+
+/**
+ * Resolve the designated BIN folder code from a 9-digit unique code and
+ * transaction type. Falls back to saved archive fields when the code is not
+ * a valid YYWWSSSSS. Returns null when neither source is usable.
+ */
+export function resolveDesignatedBinCode(
+  file: {
+    archivedLogEntry?: { uniqueCode?: string | null } | null;
+    armsRef?: string | null;
+    transactionType?: string | null;
+    archiveYear?: number | null;
+    archiveMonth?: number | null;
+    archiveWeek?: number | null;
+  }
+): string | null {
+  const code = file.archivedLogEntry?.uniqueCode || file.armsRef || '';
+  const parsed = parseUniqueCode(code);
+  const trackType: 'Inbound' | 'Outbound' = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
+  if (parsed) {
+    const { year, week } = parsed;
+    const month = getYearMonthWeek(week, year).month;
+    return formatBinCodeRange(trackType, year, month);
+  }
+  if (file.archiveYear != null && file.archiveMonth != null && file.archiveWeek != null) {
+    return formatBinCodeRange(trackType, file.archiveYear, file.archiveMonth);
+  }
+  return null;
+}
+
 /**
  * Formats a BIN slot label, e.g. "INB2703W09 -> Slot 007".
  */

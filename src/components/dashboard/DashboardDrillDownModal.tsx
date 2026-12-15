@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { FileRecord, BorrowRequest, LogEntry, ActiveUserPresence, User } from '../../types';
 import { UnifiedTransaction, STAGE_FILTERS, TransactionStage } from '../../utils/transactions';
+import { parseUniqueCode, getYearMonthWeek, formatBinCodeRange } from '../common/utils';
 import StatusBadge from '../common/StatusBadge';
 import { RecordWorkflowStatus, MISSING_BIN_MESSAGE } from '../../constants/recordStatus';
 import { errorMessage } from '../../services/api';
@@ -98,15 +99,12 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   const [stageFilter, setStageFilter] = useState<'all' | TransactionStage>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<any>(null);
-  // PENDING FOR ARCHIVE inline BIN choices keyed by transaction key, plus the
-  // busy flags that keep the per-row / section-level archive actions exclusive.
-  const [binSelections, setBinSelections] = useState<Record<string, string>>({});
+  // Busy flags that keep the per-row / section-level archive actions exclusive.
   const [busyRows, setBusyRows] = useState<Record<string, boolean>>({});
   const [bulkArchiving, setBulkArchiving] = useState(false);
 
   // Reset transient archive state whenever the modal opens or the section changes.
   useEffect(() => {
-    setBinSelections({});
     setBusyRows({});
     setBulkArchiving(false);
   }, [isOpen, initialCategory]);
@@ -114,32 +112,46 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   // ---------------------------------------------------------------------
   // PENDING FOR ARCHIVE workflow helpers
   // ---------------------------------------------------------------------
-  /** Designated BIN id for a pending row: record's BIN, inline choice, or the log entry's saved BIN. */
-  const resolvedBinId = (t: UnifiedTransaction): string | null => {
-    if (t.record?.location?.id) return t.record.location.id;
-    const picked = binSelections[t.key];
-    if (picked) return picked;
-    const entryBin = t.logEntry?.locationId;
-    if (entryBin && storageLocations.some((l) => l.id === entryBin)) return entryBin;
+  /** Auto-resolved BIN folder code (e.g. INB2612W49-W52) from the 9-digit unique code. */
+  const resolvedBinCode = (t: UnifiedTransaction): string | null => {
+    if (t.binCode) return t.binCode;
+    const parsed = parseUniqueCode(t.uniqueCode);
+    const trackType = t.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
+    if (parsed) {
+      return formatBinCodeRange(trackType, parsed.year, getYearMonthWeek(parsed.week, parsed.year).month);
+    }
+    const record = t.record;
+    if (record?.archiveYear != null && record.archiveMonth != null && record.archiveWeek != null) {
+      return formatBinCodeRange(trackType, record.archiveYear, record.archiveMonth);
+    }
     return null;
   };
 
-  /** Designated BIN label (zone-shelf-folder) for a pending row, or null. */
+  /** Zone/shelf/folder location matching the auto-resolved BIN code, or null. */
+  const resolvedBinLocation = (t: UnifiedTransaction) => {
+    const code = resolvedBinCode(t);
+    if (!code) return null;
+    const trackType = t.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
+    return storageLocations.find((l) => l.track_type === trackType && l.folder === code) || null;
+  };
+
+  const resolvedBinId = (t: UnifiedTransaction): string | null =>
+    resolvedBinLocation(t)?.id ?? t.record?.location?.id ?? null;
+
+  /** Designated BIN label for a pending row: saved location, or the auto folder code. */
   const resolvedBinLabel = (t: UnifiedTransaction): string | null => {
-    const id = resolvedBinId(t);
-    if (!id) return null;
-    const location = storageLocations.find((l) => l.id === id);
-    return location ? `${location.zone}-${location.shelf}-${location.folder}` : null;
+    const code = resolvedBinCode(t);
+    if (!code) return null;
+    const location = resolvedBinLocation(t);
+    return location ? `${location.zone}-${location.shelf}-${location.folder}` : `Auto BIN: ${code}`;
   };
 
   const archiveRow = async (t: UnifiedTransaction) => {
     const binId = resolvedBinId(t);
-    if (!binId) {
-      showToast(MISSING_BIN_MESSAGE);
-      return;
-    }
     setBusyRows((prev) => ({ ...prev, [t.key]: true }));
     try {
+      // Log-source rows go through the log-entries endpoint: the backend
+      // auto-upserts the missing records row during the archive call.
       if (t.source === 'log' && t.logEntry) {
         await setLogEntryStatus(t.logEntry.id, 'archived', binId);
       } else if (t.record) {
@@ -152,11 +164,11 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
     }
   };
 
-  /** Archives every pending row that already has a designated BIN; rows without one stay. */
+  /** Archives every pending row in one pass; the backend auto-routes each one. */
   const archiveAllWithBin = async () => {
-    const targets = (filteredData as UnifiedTransaction[]).filter((t) => resolvedBinId(t));
+    const targets = (filteredData as UnifiedTransaction[]);
     if (targets.length === 0) {
-      showToast(MISSING_BIN_MESSAGE);
+      showToast('No files are queued for archive');
       return;
     }
     setBulkArchiving(true);
@@ -164,10 +176,11 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
     const failures: string[] = [];
     for (const t of targets) {
       try {
+        const binId = resolvedBinId(t);
         if (t.source === 'log' && t.logEntry) {
-          await setLogEntryStatus(t.logEntry.id, 'archived', resolvedBinId(t)!);
+          await setLogEntryStatus(t.logEntry.id, 'archived', binId);
         } else if (t.record) {
-          await setRecordStatus(t.record.id, 'archived', resolvedBinId(t)!);
+          await setRecordStatus(t.record.id, 'archived', binId);
         }
         archived += 1;
       } catch (error) {
@@ -387,7 +400,6 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
   );
 
   const renderPendingForArchiveRow = (t: UnifiedTransaction) => {
-    const binId = resolvedBinId(t);
     const busy = Boolean(busyRows[t.key]) || bulkArchiving;
     return (
       <tr className="hover:bg-slate-50 transition-colors">
@@ -397,23 +409,15 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
         <td className="px-4 py-3 text-sm text-slate-500">{t.documentDate || '—'}</td>
         <td className="px-4 py-3 text-sm"><StatusBadge status={t.stage as RecordWorkflowStatus} /></td>
         <td className="px-4 py-3 text-sm">
-          {t.binCode || (binId && resolvedBinLabel(t)) ? (
-            <span className="font-mono text-slate-700">{t.binCode || resolvedBinLabel(t)}</span>
-          ) : (
-            <select
-              value={binSelections[t.key] || ''}
-              onChange={(e) => setBinSelections((prev) => ({ ...prev, [t.key]: e.target.value }))}
-              disabled={busy}
-              className="max-w-[11rem] px-2 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-60"
-              title="Assign a designated storage BIN"
+          {resolvedBinLabel(t) ? (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200"
+              title="System-assigned target BIN (from the 9-digit unique code)"
             >
-              <option value="">Select BIN…</option>
-              {storageLocations.map((location) => (
-                <option key={location.id} value={location.id}>
-                  {location.zone}-{location.shelf}-{location.folder}
-                </option>
-              ))}
-            </select>
+              <Archive className="h-3 w-3" /> Auto BIN: {resolvedBinLabel(t)}
+            </span>
+          ) : (
+            <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">Unresolvable code — cannot auto-route</span>
           )}
         </td>
         <td className="px-4 py-3 text-sm">
@@ -421,12 +425,12 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             {actionButtons(t)}
             <button
               onClick={() => archiveRow(t)}
-              disabled={busy || !binId}
-              title={binId ? 'Archive into the designated BIN' : MISSING_BIN_MESSAGE}
+              disabled={busy}
+              title="Archive with BIN — the system routes the file into its designated BIN"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors"
             >
               <Archive className="w-3.5 h-3.5" />
-              {busy ? 'Archiving…' : 'Archive'}
+              {busy ? 'Archiving…' : 'Archive with BIN'}
             </button>
           </div>
         </td>
@@ -612,17 +616,15 @@ export const DashboardDrillDownModal: React.FC<DashboardDrillDownModalProps> = (
             </div>
 
             <div className="flex items-center gap-3 w-full lg:w-auto flex-shrink-0">
-              {/* Section-level archive: files with a designated BIN can be filed
-                  in one pass; rows without a BIN stay pending. */}
               {activeCategory === 'pendingForArchive' && (
                 <button
                   onClick={archiveAllWithBin}
                   disabled={bulkArchiving}
-                  title="Archive every file below that already has a designated storage BIN"
+                  title="Archive every queued file into its system-designated BIN"
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 transition-colors flex-shrink-0"
                 >
                   <Archive className="w-4 h-4" />
-                  <span>{bulkArchiving ? 'Archiving…' : 'Archive with BIN'}</span>
+                  <span>{bulkArchiving ? 'Archiving…' : 'Archive All with BIN'}</span>
                 </button>
               )}
               {/* Search input scoped to this section only */}
