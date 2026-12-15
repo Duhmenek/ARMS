@@ -155,7 +155,7 @@ const parseBinCode = (value?: string | null) => {
  *   INB2612W50), then the unique code (YYWWSSSSS or 8-digit YYMMWWSS), then
  *   archiveYear/archiveMonth/archiveWeek, then the created date
  */
-const resolveFileBinPlacement = (file: FileRecord): FileBinPlacement => {
+const resolveBinRouting = (file: FileRecord): FileBinPlacement => {
   const isArchived = file.recordStatus === 'archived' || file.archiveStatus === 'Archived';
 
   const folderBin = parseBinCode(file.location?.folder) || parseBinCode(file.location?.code);
@@ -216,6 +216,21 @@ const resolveFileBinPlacement = (file: FileRecord): FileBinPlacement => {
     monthBinCode: formatBinCodeRange(track, year, month),
     weekBinCode: formatBinCode(track, year, month, week),
   };
+};
+
+/**
+ * Strict Archived-only placement for every BIN display (Track cards, Month BIN
+ * cards, Week sub-folder cards, slot rows, and the search table). A file only
+ * lives inside a Track / Month BIN / Week BIN / Slot when it is explicitly
+ * Archived (recordStatus 'archived' or archiveStatus 'Archived', never
+ * pending_posting / pending_archive / borrowed) AND has an assigned physical
+ * location. Pending files never get a BIN placement inferred from their
+ * uniqueCode, even when the code maps to a valid week.
+ */
+const resolveFileBinPlacement = (file: FileRecord): FileBinPlacement | null => {
+  const isArchived = file.recordStatus === 'archived' || file.archiveStatus === 'Archived';
+  if (!isArchived || file.recordStatus === 'borrowed' || !file.location?.id) return null;
+  return resolveBinRouting(file);
 };
 
 const sortByUniqueCode = (a: FileRecord, b: FileRecord) => {
@@ -660,13 +675,13 @@ export const FindFileView: React.FC = () => {
    * Delegates to resolveFileBinPlacement for consistent logic.
    */
   const resolvedBinCode = (file: FileRecord): string | null => {
-    const p = resolveFileBinPlacement(file);
+    const p = resolveBinRouting(file);
     return p?.monthBinCode ?? null;
   };
 
   /** Zone/shelf/folder location matching the auto-resolved BIN code, or null. */
   const resolvedBinLocation = (file: FileRecord) => {
-    const p = resolveFileBinPlacement(file);
+    const p = resolveBinRouting(file);
     if (!p) return null;
     return storageLocations.find((l) => l.track_type === p.track && l.folder === p.monthBinCode) || null;
   };
