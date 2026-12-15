@@ -9,25 +9,33 @@ const PRINT_BOX_HEIGHT = 755;
 
 const clearFit = (sheet: HTMLElement) => {
   sheet.style.zoom = '';
-  sheet.style.transform = '';
+  for (const prop of ['width', 'min-width', 'max-width', 'height', 'max-height']) {
+    sheet.style.removeProperty(prop);
+  }
 };
 
 /**
- * Measure the sheet's natural content size against the printable box and scale
- * it down (never up) so it can never overflow onto a second printed page.
+ * The sheet is locked to the full 287mm x 200mm printable box in CSS, so width
+ * never needs shrinking. Measure the natural content height; only if it
+ * overflows past 755px, zoom down by the height ratio alone and enlarge the
+ * box by 1/scale so that after zooming it still renders at exactly
+ * 1084px x 755px — the form spans the full landscape page and stays on 1 of 1.
  */
 export const fitSheetToPage = (sheetId: string): void => {
   const sheet = document.getElementById(sheetId);
   if (!sheet) return;
   clearFit(sheet);
-  const contentWidth = Math.max(sheet.scrollWidth, sheet.offsetWidth);
   const contentHeight = Math.max(sheet.scrollHeight, sheet.offsetHeight);
-  const scale = Math.min(1, PRINT_BOX_WIDTH / contentWidth, PRINT_BOX_HEIGHT / contentHeight);
-  if (scale < 1) {
+  if (contentHeight > PRINT_BOX_HEIGHT + 1) {
+    const scale = PRINT_BOX_HEIGHT / contentHeight;
     // zoom reflows (unlike transform), so the scaled sheet paints from the
     // sheet's top-left with no second-page spill.
     sheet.style.zoom = String(scale);
-    sheet.style.transformOrigin = 'top left';
+    sheet.style.setProperty('width', `${PRINT_BOX_WIDTH / scale}px`, 'important');
+    sheet.style.setProperty('min-width', `${PRINT_BOX_WIDTH / scale}px`, 'important');
+    sheet.style.setProperty('max-width', `${PRINT_BOX_WIDTH / scale}px`, 'important');
+    sheet.style.setProperty('height', `${PRINT_BOX_HEIGHT / scale}px`, 'important');
+    sheet.style.setProperty('max-height', 'none', 'important');
   }
 };
 

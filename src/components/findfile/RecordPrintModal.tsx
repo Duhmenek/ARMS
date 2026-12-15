@@ -41,7 +41,7 @@ export const RecordPrintModal: React.FC<RecordPrintModalProps> = ({ record, onCl
 
   return (
     <div className="log-entry-print-modal fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/60 p-4 backdrop-blur-sm">
-      <div className="log-entry-print-panel my-auto w-full print:w-full print:min-w-[900px] max-w-3xl rounded-xl bg-white shadow-2xl">
+      <div className="log-entry-print-panel my-auto w-full print:w-full max-w-3xl rounded-xl bg-white shadow-2xl">
         <div className="log-entry-screen-only flex items-center justify-between border-b border-slate-200 px-5 py-3">
           <div>
             <h3 className="font-heading text-lg font-bold uppercase text-slate-900">Archive Record Print Sheet</h3>
