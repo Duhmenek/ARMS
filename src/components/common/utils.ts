@@ -106,6 +106,12 @@ export function parseUniqueCode(value: string | null | undefined): { year: numbe
   return null;
 }
 
+/** Week-bin code for a track, e.g. INB2612W50. */
+export function formatBinCode(trackType: 'Inbound' | 'Outbound', year: number, month: number, week: number): string {
+  const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';
+  return `${prefix}${String(year).slice(-2)}${String(month).padStart(2, '0')}W${String(week).padStart(2, '0')}`;
+}
+
 /** Month folder code for a track, e.g. INB2612W49-W52. */
 export function formatBinCodeRange(trackType: 'Inbound' | 'Outbound', year: number, month: number): string {
   const prefix = trackType === 'Outbound' ? 'OUT' : 'INB';

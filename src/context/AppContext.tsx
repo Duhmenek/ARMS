@@ -621,6 +621,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setFiles((prev) => (prev.some((f) => f.armsRef === saved.uniqueCode) ? prev : [optimisticRecord, ...prev]));
     setLogEntries((prev) => prev.filter((e) => e.id !== saved.id));
     showToast(`Authority to Receive ${saved.uniqueCode} archived`);
+    refreshData().catch(() => {});
     return saved;
   };
 

@@ -107,31 +107,115 @@ const storedWeekToContinuous = (stored: number, year: number, month: number): nu
   return Math.min(endWeek, Math.max(startWeek, stored));
 };
 
-/**
- * Year/month/continuous-week for a file. Prefers explicit archive fields;
- * falls back to the unique code (9-digit YYWWSSSSS, or 8-digit legacy with an
- * explicit month), then to the record's created date. Never returns undefined
- * parts, so folder matching can't drop files into "0 / N" cards.
- */
-const fileYearMonthWeek = (file: FileRecord): { year: number; month: number; week: number } => {
-  if (file.archiveYear != null && file.archiveMonth != null) {
+interface FileBinPlacement {
+  isArchived: boolean;
+  track: 'Inbound' | 'Outbound';
+  year: number;
+  month: number;
+  week: number;
+  monthBinCode: string;
+  weekBinCode: string;
+}
+
+/** Parses a month-range BIN (INB2612W49-W52) or week BIN (INB2612W50). */
+const parseBinCode = (value?: string | null) => {
+  if (!value) return null;
+  const text = value.trim().toUpperCase();
+  const range = /^(INB|OUT)(\d{2})(\d{2})W(\d{2})-W(\d{2})$/.exec(text);
+  if (range) {
     return {
-      year: file.archiveYear,
-      month: file.archiveMonth,
-      week: storedWeekToContinuous(file.archiveWeek || 1, file.archiveYear, file.archiveMonth),
+      trackPrefix: range[1] as 'INB' | 'OUT',
+      year: 2000 + Number(range[2]),
+      month: Number(range[3]),
+      startWeek: Number(range[4]),
+      endWeek: Number(range[5]),
     };
   }
-  const parsed = parseUniqueCode(file.archivedLogEntry?.uniqueCode || file.armsRef);
-  if (parsed) {
-    const { year, month } = parsed.month
-      ? { year: parsed.year, month: parsed.month }
-      : getYearMonthWeek(parsed.week, parsed.year);
-    return { year, month, week: parsed.week };
+  const single = /^(INB|OUT)(\d{2})(\d{2})W(\d{2})$/.exec(text);
+  if (single) {
+    return {
+      trackPrefix: single[1] as 'INB' | 'OUT',
+      year: 2000 + Number(single[2]),
+      month: Number(single[3]),
+      startWeek: Number(single[4]),
+      endWeek: Number(single[4]),
+    };
   }
-  const created = new Date(file.createdAt);
-  const year = created.getFullYear();
-  const month = created.getMonth() + 1;
-  return { year, month, week: storedWeekToContinuous(file.archiveWeek || 1, year, month) };
+  return null;
+};
+
+/**
+ * THE single source of truth for where an archived file physically lives.
+ * Track cards, Month BIN cards, Week sub-folder cards, the inside-folder file
+ * list, and the search table all match through this helper so they can never
+ * disagree:
+ * - only archived files count (recordStatus === 'archived' or archiveStatus === 'Archived')
+ * - track from transactionType, then location zone, then BIN folder/code prefix
+ * - year/month/week from the BIN location folder/code first (INB2612W49-W52 /
+ *   INB2612W50), then the unique code (YYWWSSSSS or 8-digit YYMMWWSS), then
+ *   archiveYear/archiveMonth/archiveWeek, then the created date
+ */
+const resolveFileBinPlacement = (file: FileRecord): FileBinPlacement => {
+  const isArchived = file.recordStatus === 'archived' || file.archiveStatus === 'Archived';
+
+  const folderBin = parseBinCode(file.location?.folder) || parseBinCode(file.location?.code);
+  const track: 'Inbound' | 'Outbound' =
+    file.transactionType === 'Outbound'
+      ? 'Outbound'
+      : file.transactionType === 'Inbound'
+      ? 'Inbound'
+      : file.location?.zone === 'Zone B'
+      ? 'Outbound'
+      : file.location?.zone === 'Zone A'
+      ? 'Inbound'
+      : folderBin?.trackPrefix === 'OUT'
+      ? 'Outbound'
+      : folderBin?.trackPrefix === 'INB'
+      ? 'Inbound'
+      : file.location?.trackType === 'Outbound'
+      ? 'Outbound'
+      : 'Inbound';
+
+  const parsedCode = parseUniqueCode(file.archivedLogEntry?.uniqueCode || file.armsRef);
+
+  let year: number;
+  let month: number;
+  let week = 0; // 0 = not yet resolved from the primary source
+
+  if (folderBin) {
+    year = folderBin.year;
+    month = folderBin.month;
+    if (folderBin.startWeek === folderBin.endWeek) week = folderBin.startWeek;
+  } else if (parsedCode) {
+    year = parsedCode.year;
+    month = parsedCode.month ?? getYearMonthWeek(parsedCode.week, parsedCode.year).month;
+    week = parsedCode.week;
+  } else if (file.archiveYear != null && file.archiveMonth != null) {
+    year = file.archiveYear;
+    month = file.archiveMonth;
+  } else {
+    const created = new Date(file.createdAt);
+    year = created.getFullYear();
+    month = created.getMonth() + 1;
+  }
+
+  // The month BIN folder only pins year+month; recover the week from the
+  // unique code first, then the stored (month-relative) archive_week.
+  if (week === 0) {
+    week = parsedCode
+      ? parsedCode.week
+      : storedWeekToContinuous(file.archiveWeek || 1, year, month);
+  }
+
+  return {
+    isArchived,
+    track,
+    year,
+    month,
+    week,
+    monthBinCode: formatBinCodeRange(track, year, month),
+    weekBinCode: formatBinCode(track, year, month, week),
+  };
 };
 
 const sortByUniqueCode = (a: FileRecord, b: FileRecord) => {
@@ -323,22 +407,32 @@ export const FindFileView: React.FC = () => {
       const inboundLocation = storageLocations.find(l =>
         l.track_type === 'Inbound' && l.shelf === `Inbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Inbound', year, month)
       );
-      const inboundFiles = files.filter(f =>
-        f.location.trackType === 'Inbound' && fileYearMonthWeek(f).year === year && fileYearMonthWeek(f).month === month
-      );
-      const inboundMatchedFiles = filteredFiles.filter(f =>
-        f.location.trackType === 'Inbound' && fileYearMonthWeek(f).year === year && fileYearMonthWeek(f).month === month
-      );
+      const inboundPlacement = { track: 'Inbound', year, month };
+      const inboundBinCode = formatBinCodeRange('Inbound', year, month);
+      const inboundFiles = files.filter(f => {
+        const p = resolveFileBinPlacement(f);
+        return p && p.track === 'Inbound' && p.year === year && p.month === month;
+      });
+      const inboundMatchedFiles = filteredFiles.filter(f => {
+        const p = resolveFileBinPlacement(f);
+        return p && p.track === 'Inbound' && p.year === year && p.month === month;
+      });
       const inboundAllFiles = inboundFiles;
       const inboundBorrowedCount = inboundAllFiles.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
 
       // Build weeks for this month (continuous calendar weeks W01-W52)
       const { startWeek, endWeek, weeksInMonth: weeksCount } = getMonthWeekRange(year, month);
-      const weeksInMonth = Array.from({ length: endWeek - startWeek + 1 }, (_, i) => startWeek + i);
+      const weeksInMonthArr = Array.from({ length: endWeek - startWeek + 1 }, (_, i) => startWeek + i);
       // Convert stored month-relative archive_week (1..4) to continuous week for display grouping
-      const inboundWeeks = weeksInMonth.map(week => {
-        const weekAll = inboundAllFiles.filter(f => fileYearMonthWeek(f).week === week).sort(sortByUniqueCode);
-        const weekMatched = inboundMatchedFiles.filter(f => fileYearMonthWeek(f).week === week).sort(sortByUniqueCode);
+      const inboundWeeks = weeksInMonthArr.map(week => {
+        const weekAll = inboundAllFiles.filter(f => {
+          const p = resolveFileBinPlacement(f);
+          return p && p.week === week;
+        }).sort(sortByUniqueCode);
+        const weekMatched = inboundMatchedFiles.filter(f => {
+          const p = resolveFileBinPlacement(f);
+          return p && p.week === week;
+        }).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
         const binCode = formatBinCode('Inbound', year, month, week);
         return {
@@ -353,8 +447,11 @@ export const FindFileView: React.FC = () => {
       });
 
       const inboundMaxFilesPerMonth = weeksCount * MAX_FILES_PER_WEEK;
-      const inboundIsArchived = inboundAllFiles.length >= inboundMaxFilesPerMonth || weeksInMonth.every(w =>
-        inboundAllFiles.filter(f => fileYearMonthWeek(f).week === w).length >= MAX_FILES_PER_WEEK
+      const inboundIsArchived = inboundAllFiles.length >= inboundMaxFilesPerMonth || weeksInMonthArr.every(w =>
+        inboundAllFiles.filter(f => {
+          const p = resolveFileBinPlacement(f);
+          return p && p.week === w;
+        }).length >= MAX_FILES_PER_WEEK
       );
 
       inboundTrack.months.push({
@@ -379,12 +476,16 @@ export const FindFileView: React.FC = () => {
       const outboundLocation = storageLocations.find(l =>
         l.track_type === 'Outbound' && l.shelf === `Outbound Shelf ${monthStr}` && l.folder === formatBinCodeRange('Outbound', year, month)
       );
-      const outboundFiles = files.filter(f =>
-        f.location.trackType === 'Outbound' && fileYearMonthWeek(f).year === year && fileYearMonthWeek(f).month === month
-      );
-      const outboundMatchedFiles = filteredFiles.filter(f =>
-        f.location.trackType === 'Outbound' && fileYearMonthWeek(f).year === year && fileYearMonthWeek(f).month === month
-      );
+      const outboundPlacement = { track: 'Outbound', year, month };
+      const outboundBinCode = formatBinCodeRange('Outbound', year, month);
+      const outboundFiles = files.filter(f => {
+        const p = resolveFileBinPlacement(f);
+        return p && p.track === 'Outbound' && p.year === year && p.month === month;
+      });
+      const outboundMatchedFiles = filteredFiles.filter(f => {
+        const p = resolveFileBinPlacement(f);
+        return p && p.track === 'Outbound' && p.year === year && p.month === month;
+      });
       const outboundAllFiles = outboundFiles;
       const outboundBorrowedCount = outboundAllFiles.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
 
@@ -392,8 +493,14 @@ export const FindFileView: React.FC = () => {
       const outStartEnd = getMonthWeekRange(year, month);
       const outWeeksInMonth = Array.from({ length: outStartEnd.endWeek - outStartEnd.startWeek + 1 }, (_, i) => outStartEnd.startWeek + i);
       const outboundWeeks = outWeeksInMonth.map(week => {
-        const weekAll = outboundAllFiles.filter(f => fileYearMonthWeek(f).week === week).sort(sortByUniqueCode);
-        const weekMatched = outboundMatchedFiles.filter(f => fileYearMonthWeek(f).week === week).sort(sortByUniqueCode);
+        const weekAll = outboundAllFiles.filter(f => {
+          const p = resolveFileBinPlacement(f);
+          return p && p.week === week;
+        }).sort(sortByUniqueCode);
+        const weekMatched = outboundMatchedFiles.filter(f => {
+          const p = resolveFileBinPlacement(f);
+          return p && p.week === week;
+        }).sort(sortByUniqueCode);
         const borrowedInWeek = weekAll.filter(f => f.physicalStatus === 'Borrowed' || f.status === 'Borrowed').length;
         const binCode = formatBinCode('Outbound', year, month, week);
         return {
@@ -409,7 +516,10 @@ export const FindFileView: React.FC = () => {
 
       const outboundMaxFilesPerMonth = outWeeksInMonth.length * MAX_FILES_PER_WEEK;
       const outboundIsArchived = outboundAllFiles.length >= outboundMaxFilesPerMonth || outWeeksInMonth.every(w =>
-        outboundAllFiles.filter(f => fileYearMonthWeek(f).week === w).length >= MAX_FILES_PER_WEEK
+        outboundAllFiles.filter(f => {
+          const p = resolveFileBinPlacement(f);
+          return p && p.week === w;
+        }).length >= MAX_FILES_PER_WEEK
       );
 
       outboundTrack.months.push({
@@ -522,12 +632,11 @@ export const FindFileView: React.FC = () => {
   };
 
   const jumpToFileFolder = (file: FileRecord) => {
-    const { year, month, week } = fileYearMonthWeek(file);
-    const trackType = (file.location.trackType ||
-      (file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound')) as 'Inbound' | 'Outbound';
-    if (trackType) setSelectedTrack(trackType);
-    setSelectedMonthKey(`${trackType}:${year}:${month}`);
-    setSelectedWeek(week);
+    const placement = resolveFileBinPlacement(file);
+    if (!placement) return;
+    setSelectedTrack(placement.track);
+    setSelectedMonthKey(`${placement.track}:${placement.year}:${placement.month}`);
+    setSelectedWeek(placement.week);
   };
 
   const resetAllFilters = () => {
@@ -547,30 +656,19 @@ export const FindFileView: React.FC = () => {
   // Pending-for-archive actions (workflow: pending_archive -> archived)
   // ---------------------------------------------------------------------
   /**
-   * Auto-resolved designated BIN folder code (e.g. INB2612W49-W52) for a queued
-   * file, derived strictly from its 9-digit unique code (YYWWSSSSS) and
-   * transaction type. The system picks the BIN; users never do.
+   * Gets the BIN code (month-range) for a file's archive placement.
+   * Delegates to resolveFileBinPlacement for consistent logic.
    */
   const resolvedBinCode = (file: FileRecord): string | null => {
-    const code = file.archivedLogEntry?.uniqueCode || file.armsRef;
-    const parsed = parseUniqueCode(code);
-    const trackType = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
-    if (parsed) {
-      // 8-digit legacy codes carry their month explicitly; 9-digit codes derive it from the week.
-      return formatBinCodeRange(trackType, parsed.year, parsed.month ?? getYearMonthWeek(parsed.week, parsed.year).month);
-    }
-    if (file.archiveYear != null && file.archiveMonth != null && file.archiveWeek != null) {
-      return formatBinCodeRange(trackType, file.archiveYear, file.archiveMonth);
-    }
-    return null;
+    const p = resolveFileBinPlacement(file);
+    return p?.monthBinCode ?? null;
   };
 
   /** Zone/shelf/folder location matching the auto-resolved BIN code, or null. */
   const resolvedBinLocation = (file: FileRecord) => {
-    const code = resolvedBinCode(file);
-    if (!code) return null;
-    const trackType = file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound';
-    return storageLocations.find((l) => l.track_type === trackType && l.folder === code) || null;
+    const p = resolveFileBinPlacement(file);
+    if (!p) return null;
+    return storageLocations.find((l) => l.track_type === p.track && l.folder === p.monthBinCode) || null;
   };
 
   /** Kept for the row's saved location id (already-filed files); null when unfiled. */
@@ -761,9 +859,13 @@ export const FindFileView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredFiles.map(file => {
-                  const { year: yr, month: mo, week: wk } = fileYearMonthWeek(file);
+                  const placement = resolveFileBinPlacement(file);
+                  const yr = placement?.year ?? 2026;
+                  const mo = placement?.month ?? 1;
+                  const wk = placement?.week ?? 1;
+                  const trackColor = placement?.track === 'Outbound' ? '#1E3A8A' : '#0A5C1D';
+                  const trackLabel = placement?.track === 'Outbound' ? 'OUT' : 'INB';
                   const isPhysBorrowed = file.physicalStatus === 'Borrowed' || file.status === 'Borrowed';
-                  const trackColor = file.location.trackType === 'Outbound' ? '#1E3A8A' : '#0A5C1D';
                   return (
                     <tr
                       key={file.id}
@@ -772,7 +874,7 @@ export const FindFileView: React.FC = () => {
                     >
                       <td className="px-4 py-3">
                         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold" style={{ backgroundColor: trackColor + '15', color: trackColor }}>
-                          {file.location.trackType === 'Outbound' ? 'OUT' : 'INB'}
+                          {trackLabel}
                         </span>
                       </td>
                       <td className="px-4 py-3 font-mono font-black text-sm" style={{ color: trackColor }}>
@@ -785,7 +887,7 @@ export const FindFileView: React.FC = () => {
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-semibold text-slate-800">
-                          {file.location.trackType || file.transactionType ? formatBinCode(file.location.trackType as 'Inbound' | 'Outbound' || (file.transactionType === 'Outbound' ? 'Outbound' : 'Inbound'), yr, mo, wk) : formatMonthYear(yr, mo)} → Slot {String(file.fileSequence || 1).padStart(3, '0')}
+                          {placement ? formatBinCode(placement.track, yr, mo, wk) : formatMonthYear(yr, mo)} → Slot {String(file.fileSequence || 1).padStart(3, '0')}
                         </div>
                         <div className="mt-1">
                           {file.archiveStatus === 'Archived' && resolvedBinLabel(file) ? (
