@@ -199,8 +199,11 @@ export interface LogEntry {
   vamNumber: string;
   plateNumber: string;
   operator?: string;
-  // Inbound ATR form fields (ALI-LFS-OPS-25-003 REV 00) - persisted in batch_details JSON meta
-  plant?: string;                 // PLANT (sub-header cell)
+  // Inbound ATR form fields (ALI-LFS-OPS-25-003 REV 03) - persisted in batch_details JSON meta
+  plant?: string;                 // PLANT (form control bar cell)
+  vendorSiteNo?: string;          // VENDOR SITE No. (Section 1)
+  vamChecking?: 'YES' | 'NO' | '';// VAM CHECKING (Section 1 single-select)
+  trucking?: string;              // Trucking (Section 1)
   testWeight?: string;            // TEST WEIGHT signatory box
   materialDoc?: string;           // MATERIAL DOC signatory box
   deliveryBy?: string;            // DELIVERY BY (Trucker's Representative)
@@ -335,8 +338,11 @@ export interface LogEntryCompletionInput {
   plateNumber?: string;
   operator?: string;
   po?: string;
-  // Inbound ATR form fields (ALI-LFS-OPS-25-003 REV 00)
-  plant?: string;                 // PLANT (sub-header cell)
+  // Inbound ATR form fields (ALI-LFS-OPS-25-003 REV 03)
+  plant?: string;                 // PLANT (form control bar cell)
+  vendorSiteNo?: string;          // VENDOR SITE No. (Section 1)
+  vamChecking?: 'YES' | 'NO' | '';// VAM CHECKING (Section 1 single-select)
+  trucking?: string;              // Trucking (Section 1)
   testWeight?: string;            // TEST WEIGHT signatory box
   materialDoc?: string;           // MATERIAL DOC signatory box
   deliveryBy?: string;            // DELIVERY BY (Trucker's Representative)
@@ -403,7 +409,8 @@ export interface LogEntryCompletionInput {
 
 export type LogEntryCreateInput = Pick<LogEntry,
   'transactionType' | 'materialNumber' | 'materialDescription' | 'date' | 'po' |
-  'drInvNumber' | 'proNumber' | 'vamNumber' | 'plateNumber' | 'operator' | 'locationId'
+  'drInvNumber' | 'proNumber' | 'vamNumber' | 'plateNumber' | 'operator' | 'locationId' |
+  'plant' | 'vendorSiteNo' | 'vamChecking' | 'trucking'
 >;
 
 export interface ActivityItem {

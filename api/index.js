@@ -850,7 +850,7 @@ export default async function handler(req, res) {
       const priorBatches = parseJson(prior.batch_details, {});
       const priorMeta = priorBatches && typeof priorBatches === 'object' && !Array.isArray(priorBatches) ? (priorBatches.meta || {}) : {};
       const meta = { ...priorMeta };
-      for (const key of ['plant', 'testWeight', 'materialDoc', 'deliveryBy', 'postedBy']) {
+      for (const key of ['plant', 'vendorSiteNo', 'vamChecking', 'trucking', 'testWeight', 'materialDoc', 'deliveryBy', 'postedBy']) {
         if (input[key] !== undefined) meta[key] = String(input[key] || '').trim().slice(0, 200);
       }
       // Outbound Activity Report (ALI-LFS-OPS-25-008): line items + checklists

@@ -13,6 +13,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const emptyEntry = (): LogEntryCreateInput => ({
   transactionType: 'Inbound', materialNumber: '', materialDescription: '', date: today(), drInvNumber: '',
   vamNumber: '', operator: '', po: '', proNumber: '', plateNumber: '', locationId: '',
+  plant: '', vendorSiteNo: '', vamChecking: '', trucking: '',
 });
 const fieldClass = 'mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-normal normal-case tracking-normal text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]';
 const labelClass = 'block text-[11px] font-bold uppercase tracking-wider text-slate-700';
@@ -46,6 +47,10 @@ export const LogEntryModal: React.FC<LogEntryFormProps> = ({ onSave, onSaved }) 
         <label className={labelClass}>PO / OBD No.<input required value={form.po} onChange={event => setField('po', event.target.value)} className={fieldClass} /></label>
         <label className={labelClass}>PRO No.<input required value={form.proNumber} onChange={event => setField('proNumber', event.target.value)} className={fieldClass} /></label>
         <label className={labelClass}>PL/CV No.<MasterOptionInput category="plate_number" label="Plate number" value={form.plateNumber} onChange={value=>setField('plateNumber',value)} className={fieldClass} /></label>
+        <label className={labelClass}>Plant<input value={form.plant || ''} onChange={event => setField('plant', event.target.value)} className={fieldClass} /></label>
+        <label className={labelClass}>Vendor Site No.<input value={form.vendorSiteNo || ''} onChange={event => setField('vendorSiteNo', event.target.value)} className={fieldClass} /></label>
+        <label className={labelClass}>VAM Checking<select value={form.vamChecking || ''} onChange={event => setField('vamChecking', event.target.value as 'YES' | 'NO' | '')} className={fieldClass}><option value="">Select</option><option value="YES">YES</option><option value="NO">NO</option></select></label>
+        <label className={labelClass}>Trucking<input value={form.trucking || ''} onChange={event => setField('trucking', event.target.value)} className={fieldClass} /></label>
         <label className={`${labelClass} sm:col-span-2`}>Storage BIN (Pre-Assign)<StorageLocationSelect allowEmpty availableOnly value={form.locationId || ''} onChange={id => setField('locationId', id)} label="Pre-Print Storage BIN" className={fieldClass} /></label>
       </div>
       {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}

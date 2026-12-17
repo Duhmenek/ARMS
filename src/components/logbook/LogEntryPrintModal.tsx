@@ -10,10 +10,10 @@ const ACTIVITY_TYPES = ['STRIPPING/UNLOADING', 'PUTAWAY', 'ISSUANCE', 'DISPATCH'
 const OUTBOUND_MOVEMENT_TYPES = ['OUTBOUND', 'TRANSFER', 'RETURN', 'DISPOSAL'] as const;
 
 // ---------------------------------------------------------------------------
-// Inbound Authority to Receive (ALI-LFS-OPS-25-003 REV 00) shared helpers
+// Inbound Authority to Receive (ALI-LFS-OPS-25-003 REV 03) shared helpers
 // ---------------------------------------------------------------------------
 const ATR_FORM_NO = 'ALI-LFS-OPS-25-003';
-const ATR_REV = 'REV 00';
+const ATR_REV = 'REV 03';
 const ATR_GREEN = '#d9ead3';
 const ATR_BLUE = '#1e40af';
 
@@ -141,6 +141,27 @@ const ATR_CONDITION_ROWS = [
   { label: 'TRUCK/CV ODOR', field: 'truckCvOdor' as const },
   { label: 'TRUCK/CV SEAL', field: 'truckCvSeal' as const },
 ];
+
+// "Correct Suffix for Sugar Vendor" reference table (REV 03, bottom of the form)
+const SUGAR_VENDOR_SUFFIX_ROWS = [
+  { materialNo: '39110732', description: 'Sugar White 45 IU MR1 30kg', vendorSiteNo: '100947193', vendor: 'Samyang Corporation Ulsan Plant', date: '12/24/2022', format: '', yn: 'N', suffix: '' },
+  { materialNo: '43025585', description: 'Sugar Light Brown Standard 50kg', vendorSiteNo: '100804249', vendor: 'Hawaiian Philippine Company', date: '12/31/2022', format: '', yn: 'N', suffix: '' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '100871150', vendor: 'Saraburi Sugar Co Ltd', date: '12/31/2023', format: 'DDMMYY', yn: 'Y', suffix: 'S' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '100957452', vendor: 'Victorias Milling Company Inc.', date: '11/28/2022', format: '', yn: 'N', suffix: '' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '100803008', vendor: 'United Farmer&Industry Co Ltd, Chaiyapum', date: '12/19/2022', format: 'DDMMYY', yn: 'Y', suffix: 'U' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '101023763', vendor: 'United Farmer&Industry Co Ltd, Khonkaen', date: '3/13/2023', format: 'DDMMYY', yn: 'Y', suffix: 'K' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '100803009', vendor: 'Mitrphol Sugar Corp Ltd, Suphan Buri', date: '8/28/2023', format: 'DDMMYY', yn: 'Y', suffix: 'M' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '100804225', vendor: 'Central Azucarera Don Pedro, Inc.', date: '5/13/2023', format: 'DDMMYY', yn: 'Y', suffix: 'C' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '100957430', vendor: 'Lopez Sugar Corporation', date: '2/4/2023', format: 'DDMMYY', yn: 'Y', suffix: 'L' },
+  { materialNo: '43037929', description: 'Sugar White Standard Dry Mix 50kg Halal', vendorSiteNo: '100006991', vendor: 'Central Sugars Refinery Sdn Bhd', date: '7/17/2023', format: '', yn: 'N', suffix: '' },
+];
+
+const sugarVendorSuffix = (materialNo: string, vendorSiteNo: string) => {
+  const material = String(materialNo || '').trim();
+  const site = String(vendorSiteNo || '').trim();
+  if (!material || !site) return null;
+  return SUGAR_VENDOR_SUFFIX_ROWS.find(row => row.materialNo === material && row.vendorSiteNo === site) || null;
+};
 
 // ---------------------------------------------------------------------------
 // Outbound Activity Report (ALI-LFS-OPS-25-008 REV 00) constants
@@ -279,6 +300,9 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
     po: entry.po || '',
     operator: entry.operator || '',
     plant: entry.plant || '',
+    vendorSiteNo: entry.vendorSiteNo || '',
+    vamChecking: entry.vamChecking || '',
+    trucking: entry.trucking || '',
     testWeight: entry.testWeight || '',
     materialDoc: entry.materialDoc || '',
     deliveryBy: entry.deliveryBy || '',
@@ -836,6 +860,11 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
           <div className='px-1 py-[3px]'>Page 1 of 1</div>
         </section>
 
+        {/* ── SECTION 1: INBOUND LOAD PLANNER / ENCODER ──────────────────── */}
+        <div className='border-b border-slate-800 bg-slate-100 px-1.5 py-[2px] text-[5.5px] font-bold uppercase leading-tight print:bg-slate-100'>
+          INSTRUCTION: The first section must be completed by the Inbound Load Planner/Encoder. DO NOT PROCEED WITH UNLOADING UNTIL ALL REQUIRED INFORMATION HAS BEEN COMPLETED AND VERIFIED.
+        </div>
+
         {/* ── MATERIAL No. / DESCRIPTION (synced pre-print) ──────────────── */}
         <section className='text-[8px]'>
           <div className='grid grid-cols-[110px_1fr] border-b border-slate-800'>
@@ -845,6 +874,55 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
           <div className='grid grid-cols-[110px_1fr] border-b border-slate-800'>
             <div className='border-r border-slate-800 px-1.5 py-[3px] font-bold uppercase'>Material Description</div>
             <div className='px-1.5 py-[1px]'>{inlineInput('materialDescription')}</div>
+          </div>
+          <div className='grid grid-cols-3 border-b border-slate-800 text-[8px]'>
+            <div className='border-r border-slate-800'>
+              <div className='border-b border-slate-800 px-1.5 py-[2px] text-[6.5px] font-bold uppercase'>Vendor Site No.</div>
+              <div className='px-1.5 py-[1px]'>{inlineInput('vendorSiteNo')}</div>
+            </div>
+            <div className='border-r border-slate-800'>
+              <div className='border-b border-slate-800 px-1.5 py-[2px] text-[6.5px] font-bold uppercase'>VAM Checking</div>
+              <div className='flex items-center gap-2 px-1.5 py-[1px]'>
+                {(['YES', 'NO'] as const).map(option => {
+                  const current = String(getFieldValue('vamChecking') || '').toUpperCase();
+                  const checked = current === option;
+                  return (
+                    <button
+                      key={option}
+                      type='button'
+                      onClick={editing ? () => handleInputChange('vamChecking', checked ? '' : option) : undefined}
+                      disabled={!editing}
+                      aria-pressed={checked}
+                      className='flex items-center gap-1 text-[7px] font-bold uppercase text-slate-900'
+                    >
+                      <span className='flex h-[10px] w-[10px] items-center justify-center border border-slate-800 text-[7px] font-black leading-none'>{checked ? '✓' : ''}</span>
+                      {option}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <div className='border-b border-slate-800 px-1.5 py-[2px] text-[6.5px] font-bold uppercase'>Trucking</div>
+              <div className='px-1.5 py-[1px]'>{inlineInput('trucking')}</div>
+            </div>
+          </div>
+        </section>
+
+        {/* ── SECTION 2: FORKLIFT OPERATOR & WAREHOUSE ASSOCIATES ────────── */}
+        <div className='border-b border-slate-800 bg-slate-100 px-1.5 py-[2px] text-[5.5px] font-bold uppercase leading-tight print:bg-slate-100'>
+          INSTRUCTION: The second section must be completed by the Forklift Operator and Warehouse Associates. Do not accept the ATR if any required details are incomplete or missing on first Section. The ATR must be fully completed, validated, and signed before being returned to the Inbound Load Planner/Encoder.
+        </div>
+
+        {/* Mirrored read-only header row synced from Section 1 */}
+        <section className='grid grid-cols-2 text-[8px]'>
+          <div className='grid grid-cols-[110px_1fr] border-b border-r border-slate-800'>
+            <div className='border-r border-slate-800 px-1.5 py-[2px] text-[6.5px] font-bold uppercase'>Material No.</div>
+            <div className='px-1.5 py-[1px] font-bold text-slate-900'>{String(getFieldValue('materialNumber') || '') || ' '}</div>
+          </div>
+          <div className='grid grid-cols-[110px_1fr] border-b border-slate-800'>
+            <div className='border-r border-slate-800 px-1.5 py-[2px] text-[6.5px] font-bold uppercase'>Material Description</div>
+            <div className='px-1.5 py-[1px] font-bold text-slate-900'>{String(getFieldValue('materialDescription') || '') || ' '}</div>
           </div>
         </section>
 
@@ -1011,12 +1089,12 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
                   const boxPath = `breakdown.${side}.boxes.${boxIndex}`;
                   return (
                     <div key={`bx-${side}-${boxIndex}`} className='border border-slate-800 px-1 py-0.5'>
-                      <div className='text-[5.5px] font-bold uppercase text-slate-600'>Breakdown Qty Box {boxIndex + 1}</div>
+                      <div className='text-[5.5px] font-bold uppercase text-slate-600'>Breakdown Qty {boxIndex + 1}</div>
                       <div className='mt-0.5 grid grid-cols-3 gap-1'>
                         {([
-                          { label: 'BAGS/PALLET', field: 'bagsPerPallet' as const },
-                          { label: 'PALLETS USED', field: 'palletsUsed' as const },
-                          { label: 'QTY/BAG', field: 'qtyPerBag' as const },
+                          { label: 'PALLET', field: 'palletsUsed' as const },
+                          { label: 'BAGS', field: 'bagsPerPallet' as const },
+                          { label: 'WEIGHT', field: 'qtyPerBag' as const },
                         ]).map(({ label, field }) => (
                           <label key={`${side}-${boxIndex}-${field}`} className='block'>
                             <span className='block text-[5px] font-bold uppercase text-slate-600'>{label}</span>
@@ -1096,6 +1174,52 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
           <p><span className='font-bold'>Important: </span><span className='font-normal'>There are local and imported packaging materials. Always indicate the source by writing &quot;LOCAL&quot; or &quot;IMPORTED&quot; before the batch code.</span></p>
           <p><span className='font-bold'>Note: </span><span className='font-normal'>if the batch characters is not more than 6, just add CP19 or LF19 (CP = local packaging, LF = laminated imported packaging) after the batch code.</span></p>
           <p><span className='font-bold'>Capturing of batch code for imported laminates: </span><span className='font-normal'>capture the complete code printed on the laminate, including the plant code and production line number, to ensure full batch traceability.</span></p>
+        </section>
+
+        {/* ── SUFFIX HINT (non-blocking, Material No. + Vendor Site No. match) ── */}
+        {(() => {
+          const hint = sugarVendorSuffix(String(getFieldValue('materialNumber') || ''), String(getFieldValue('vendorSiteNo') || ''));
+          if (!hint || !hint.suffix) return null;
+          return (
+            <div className='mx-1.5 mt-1 flex items-center gap-1.5 border border-emerald-700 bg-emerald-50 px-1.5 py-[2px] text-[6.5px] font-bold uppercase text-emerald-900 print:bg-emerald-50'>
+              Suffix: {hint.suffix}{hint.format ? ` (${hint.format})` : ''}
+            </div>
+          );
+        })()}
+
+        {/* ── CORRECT SUFFIX FOR SUGAR VENDOR REFERENCE TABLE ────────────── */}
+        <section className='mx-1.5 mt-1 mb-1 border border-slate-800 text-[4.5px] leading-[1.3]'>
+          <table className='w-full table-fixed border-collapse'>
+            <thead>
+              <tr className='bg-slate-100 text-center font-bold uppercase print:bg-slate-100'>
+                <th className='border-r border-b border-slate-800 px-0.5 py-[1px]'>Material No.</th>
+                <th className='border-r border-b border-slate-800 px-0.5 py-[1px]'>Description</th>
+                <th className='border-r border-b border-slate-800 px-0.5 py-[1px]'>Vendor Site No.</th>
+                <th className='border-r border-b border-slate-800 px-0.5 py-[1px]'>Vendor</th>
+                <th className='border-r border-b border-slate-800 px-0.5 py-[1px]'>Date</th>
+                <th className='border-r border-b border-slate-800 px-0.5 py-[1px]'>Format</th>
+                <th className='border-r border-b border-slate-800 px-0.5 py-[1px]'>Y/N</th>
+                <th className='border-b border-slate-800 px-0.5 py-[1px]'>Suffix</th>
+              </tr>
+            </thead>
+            <tbody>
+              {SUGAR_VENDOR_SUFFIX_ROWS.map((row, index) => (
+                <tr key={`${row.vendorSiteNo}-${index}`} className='text-center'>
+                  <td className='border-r border-b border-slate-800 px-0.5 py-[1px] font-mono'>{row.materialNo}</td>
+                  <td className='border-r border-b border-slate-800 px-0.5 py-[1px] text-left'>{row.description}</td>
+                  <td className='border-r border-b border-slate-800 px-0.5 py-[1px] font-mono'>{row.vendorSiteNo}</td>
+                  <td className='border-r border-b border-slate-800 px-0.5 py-[1px] text-left'>{row.vendor}</td>
+                  <td className='border-r border-b border-slate-800 px-0.5 py-[1px]'>{row.date}</td>
+                  <td className='border-r border-b border-slate-800 px-0.5 py-[1px]'>{row.format}</td>
+                  <td className='border-r border-b border-slate-800 px-0.5 py-[1px]'>{row.yn}</td>
+                  <td className='border-b border-slate-800 px-0.5 py-[1px] font-bold'>{row.suffix}</td>
+                </tr>
+              ))}
+              <tr className='font-bold uppercase'>
+                <td colSpan={8} className='px-0.5 py-[1px] text-left'>Note: if batch characters is not more than 6, just add CP19 or LF19 after the batch code.</td>
+              </tr>
+            </tbody>
+          </table>
         </section>
 
         <footer className='border-t border-slate-900 px-2 py-1 text-right text-[6px] font-bold'>1 of 1</footer>
