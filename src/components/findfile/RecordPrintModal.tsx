@@ -17,7 +17,7 @@ const formatStamp = (value?: string) => {
 
 export const RecordPrintModal: React.FC<RecordPrintModalProps> = ({ record, onClose }) => {
   // Fit guard for every print path (button and Ctrl+P): scale #record-sheet-print
-  // down to the 287mm x 200mm printable box, restore after printing.
+  // down to the 200mm x 287mm printable box, restore after printing.
   useEffect(() => {
     if (!record) return;
     const onBeforePrint = () => fitSheetToPage('record-sheet-print');

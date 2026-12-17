@@ -1,11 +1,11 @@
 import { useEffect } from 'react';
 
 /**
- * A4 landscape printable box (297mm x 210mm minus 5mm margins) in CSS px at
- * 96dpi: 287mm ~= 1084px, 200mm ~= 755px. Every print sheet must fit inside it.
+ * A4 portrait printable box (210mm x 287mm minus 5mm margins) in CSS px at
+ * 96dpi: 210mm ~= 755px, 287mm ~= 1084px. Every print sheet must fit inside it.
  */
-const PRINT_BOX_WIDTH = 1084;
-const PRINT_BOX_HEIGHT = 755;
+const PRINT_BOX_WIDTH = 755;
+const PRINT_BOX_HEIGHT = 1084;
 
 const clearFit = (sheet: HTMLElement) => {
   sheet.style.zoom = '';
@@ -15,11 +15,11 @@ const clearFit = (sheet: HTMLElement) => {
 };
 
 /**
- * The sheet is locked to the full 287mm x 200mm printable box in CSS, so width
+ * The sheet is locked to the full 210mm x 287mm printable box in CSS, so width
  * never needs shrinking. Measure the natural content height; only if it
- * overflows past 755px, zoom down by the height ratio alone and enlarge the
+ * overflows past 1084px, zoom down by the height ratio alone and enlarge the
  * box by 1/scale so that after zooming it still renders at exactly
- * 1084px x 755px — the form spans the full landscape page and stays on 1 of 1.
+ * 755px x 1084px — the form spans the full portrait page and stays on 1 of 1.
  */
 export const fitSheetToPage = (sheetId: string): void => {
   const sheet = document.getElementById(sheetId);

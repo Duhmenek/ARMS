@@ -390,7 +390,7 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
     document.body.classList.add('arms-printing-log');
     setTimeout(() => {
       try {
-        // Fit guard: scale the sheet down to the 287mm x 200mm printable box
+        // Fit guard: scale the sheet down to the 200mm x 287mm printable box
         // so window.print() can never emit a second page.
         fitSheetToPage('arms-print-sheet');
         window.print();
@@ -796,7 +796,7 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
     );
   };
 
-  // Inbound: Authority to Receive — ALI-LFS-OPS-25-003 REV 00
+  // Inbound: Authority to Receive — ALI-LFS-OPS-25-003 REV 03
   const renderInboundForm = () => {
     type AtrConditionField = typeof ATR_CONDITION_ROWS[number]['field'];
     const condValue = (field: AtrConditionField) => {
@@ -1229,7 +1229,7 @@ export function LogEntryPrintModal({ entry: initialEntry, isOpen, onClose, onPri
 
   return (
     <div className='arms-print-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4'>
-      {/* Print: fill the A4 landscape page (6mm margins) at compact 9px/leading-tight. */}
+      {/* Print: fill the A4 portrait page (5mm margins) at compact 9px/leading-tight. */}
       <article id='arms-print-sheet' className={`m-4 border-2 border-slate-900 bg-white text-slate-900 sm:m-7 max-h-[92vh] overflow-y-auto print:w-full print:max-w-none print:text-[9px] print:leading-tight ${currentEntry.transactionType === 'Outbound' ? 'arms-print-outbound' : 'arms-print-inbound'}`}>
         {currentEntry.transactionType === 'Outbound' ? (
           renderOutboundForm()

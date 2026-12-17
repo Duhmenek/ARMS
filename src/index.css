@@ -77,19 +77,19 @@
 }
 
 @media print {
-  /* STRICT SINGLE-PAGE A4 LANDSCAPE: every ARMS form must fit 100% on ONE
-     page (1 of 1) and never spill onto a second page. 297mm x 210mm with 5mm
-     margins leaves a 287mm x 200mm printable box (~1084px x 755px at 96dpi). */
-  @page { size: A4 landscape; margin: 5mm; }
+  /* STRICT SINGLE-PAGE A4 PORTRAIT: every ARMS form must fit 100% on ONE
+     page (1 of 1) and never spill onto a second page. 210mm x 297mm with 5mm
+     margins leaves a 200mm x 287mm printable box (~755px x 1084px at 96dpi). */
+  @page { size: A4 portrait; margin: 5mm; }
   /* Named alias for the Archive Record Index Sheet and Inbound Authority to Receive. */
-  @page arms-landscape { size: A4 landscape; margin: 5mm; }
+  @page arms-portrait { size: A4 portrait; margin: 5mm; }
   /* Lock the document to exactly one printable page. Chromium emits a
      trailing blank page 2 whenever html/body can exceed the @page box, so
      both are pinned to the printable box with overflow hidden. */
   html, body {
-    width: 287mm !important;
-    height: 200mm !important;
-    max-height: 200mm !important;
+    width: 200mm !important;
+    height: 287mm !important;
+    max-height: 287mm !important;
     overflow: hidden !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -125,19 +125,19 @@
     position: absolute !important;
     top: 0 !important;
     left: 0 !important;
-    /* Exact A4 landscape printable box — full-bleed width and height. The
+    /* Exact A4 portrait printable box — full-bleed width and height. The
        sheet can never fragment onto a second page because it cannot exceed
        200mm in height. */
-    width: 287mm !important;
-    min-width: 287mm !important;
-    max-width: 287mm !important;
-    height: 200mm !important;
-    max-height: 200mm !important;
+    width: 200mm !important;
+    min-width: 200mm !important;
+    max-width: 200mm !important;
+    height: 287mm !important;
+    max-height: 287mm !important;
     box-sizing: border-box !important;
     overflow: hidden !important;
     margin: 0 !important;
     box-shadow: none !important;
-    page: arms-landscape;
+    page: arms-portrait;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
     page-break-after: avoid !important;
@@ -148,14 +148,14 @@
     position: absolute !important;
     top: 0 !important;
     left: 0 !important;
-    /* Exact A4 landscape printable box — full-bleed width and height. The
+    /* Exact A4 portrait printable box — full-bleed width and height. The
        sheet can never fragment onto a second page because it cannot exceed
        200mm in height. */
-    width: 287mm !important;
-    min-width: 287mm !important;
-    max-width: 287mm !important;
-    height: 200mm !important;
-    max-height: 200mm !important;
+    width: 200mm !important;
+    min-width: 200mm !important;
+    max-width: 200mm !important;
+    height: 287mm !important;
+    max-height: 287mm !important;
     box-sizing: border-box !important;
     overflow: hidden !important;
     margin: 0 !important;
@@ -176,9 +176,9 @@
   #arms-print-sheet section > div { max-width: 100% !important; }
   #arms-print-sheet table { min-width: 0 !important; width: 100% !important; }
   #arms-print-sheet thead { display: table-header-group !important; }
-  /* All forms print in A4 landscape orientation. */
-  #arms-print-sheet.arms-print-inbound { page: arms-landscape; }
-  #arms-print-sheet.arms-print-outbound { page: arms-landscape; }
+  /* All forms print in A4 portrait orientation. */
+  #arms-print-sheet.arms-print-inbound { page: arms-portrait; }
+  #arms-print-sheet.arms-print-outbound { page: arms-portrait; }
   .log-entry-print-modal,
   .log-entry-print-panel,
   .arms-print-scroll-wrap,
