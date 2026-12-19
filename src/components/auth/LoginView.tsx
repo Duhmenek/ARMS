@@ -1,22 +1,35 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { errorMessage } from '../../services/api';
+import { api, errorMessage, isSupabaseConfigured, supabase } from '../../services/api';
 
 export const LoginView: React.FC = () => {
-  const { login, resetPassword, authLoading, authError, clearAuthError } = useApp();
+  const { login, authLoading, authError, clearAuthError } = useApp();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showForgotModal, setShowForgotModal] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotStatus, setForgotStatus] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotSubmitting, setForgotSubmitting] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
 
   React.useEffect(() => {
-    fetch('/api/health', { credentials: 'include' })
-      .then(response => response.ok ? response.json() : null)
-      .then(data => { if (data) setSetupRequired(Boolean(data.setupRequired)); })
-      .catch(() => setSetupRequired(false));
+    if (!isSupabaseConfigured) {
+      setSetupRequired(false);
+      return;
+    }
+    let mounted = true;
+    api<{ ok: boolean; setupRequired: boolean }>('/health')
+      .then(data => {
+        if (mounted && data) setSetupRequired(Boolean(data.setupRequired));
+      })
+      .catch(() => {
+        if (mounted) setSetupRequired(false);
+      });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -35,7 +48,28 @@ export const LoginView: React.FC = () => {
 
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setForgotStatus('Contact your ARMS administrator to reset a local account password.');
+    const target = forgotEmail.trim();
+    if (!target) return;
+    setForgotError(null);
+    if (!supabase || !target.includes('@')) {
+      setForgotStatus('Contact your ARMS administrator to reset a local account password.');
+      return;
+    }
+    setForgotSubmitting(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(target, {
+        redirectTo: window.location.origin,
+      });
+      if (error) {
+        setForgotError(errorMessage(error) || 'Could not send reset email.');
+      } else {
+        setForgotStatus(`Password reset instructions have been sent to ${target}.`);
+      }
+    } catch (err) {
+      setForgotError(errorMessage(err) || 'Could not send reset email.');
+    } finally {
+      setForgotSubmitting(false);
+    }
   };
 
   return (
@@ -50,9 +84,15 @@ export const LoginView: React.FC = () => {
       {/* Centered Minimalist White Card */}
       <main className="flex-1 flex items-center justify-center px-4 sm:px-6 -mt-12">
         <div className="w-full max-w-[420px] bg-white rounded-xl shadow-[0_4px_24px_rgba(0,0,0,0.06)] border border-slate-200/80 p-8 sm:p-10">
+          {!isSupabaseConfigured && (
+            <div className="mb-5 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs leading-relaxed text-rose-800">
+              Supabase is not configured. Set <code className="font-bold">VITE_SUPABASE_URL</code> and{' '}
+              <code className="font-bold">VITE_SUPABASE_ANON_KEY</code> in your deployment environment variables and rebuild.
+            </div>
+          )}
           {setupRequired && (
             <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
-              First-time setup: on the host computer, run <code className="font-bold">npm run setup:users</code> in a terminal to create the local Management and Custodian accounts.
+              First-time setup: run <code className="font-bold">supabase/schema.sql</code> in Supabase or create your ARMS accounts to begin signing in.
             </div>
           )}
           {authError && (
@@ -68,7 +108,7 @@ export const LoginView: React.FC = () => {
                 htmlFor="email"
                 className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-2"
               >
-                Local Username
+                Email or Username
               </label>
               <input
                 id="email"
@@ -76,8 +116,8 @@ export const LoginView: React.FC = () => {
                 required
                 value={email}
                 onChange={e => setEmail(e.target.value)}
-                placeholder="admin.adsiait.com or local username"
-                autoComplete="email"
+                placeholder="name@company.com or admin.adsiait.com"
+                autoComplete="username"
                 className="w-full px-4 py-3 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0A5C1D] focus:border-transparent transition-all"
               />
             </div>
@@ -119,6 +159,8 @@ export const LoginView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setForgotEmail(email);
+                  setForgotStatus(null);
+                  setForgotError(null);
                   setShowForgotModal(true);
                 }}
                 className="text-xs text-slate-400 hover:text-slate-600 font-medium transition-colors cursor-pointer"
@@ -141,41 +183,65 @@ export const LoginView: React.FC = () => {
               Reset Password
             </h3>
             <p className="text-xs text-slate-500 mb-4">
-              Local account passwords are reset by the ARMS administrator on the host computer.
+              Enter your account email to receive a password reset link, or contact your ARMS administrator for local username accounts.
             </p>
 
+            {forgotError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-xs text-rose-700 rounded-lg mb-4">
+                {forgotError}
+              </div>
+            )}
+
             {forgotStatus ? (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 rounded-lg mb-4">
-                {forgotStatus}
+              <div className="space-y-4">
+                <div className="p-3 bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 rounded-lg">
+                  {forgotStatus}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowForgotModal(false);
+                    setForgotStatus(null);
+                    setForgotError(null);
+                  }}
+                  className="w-full py-2 text-xs font-bold uppercase tracking-wider text-white bg-[#1E1E1E] rounded-lg hover:bg-black"
+                >
+                  Close
+                </button>
               </div>
             ) : (
               <form onSubmit={handleForgotPassword} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Local Username
+                    Email or Username
                   </label>
                   <input
                     type="text"
                     required
                     value={forgotEmail}
                     onChange={e => setForgotEmail(e.target.value)}
-                    placeholder="Local account username"
+                    placeholder="name@company.com or username"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0A5C1D]"
                   />
                 </div>
                 <div className="flex items-center space-x-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setShowForgotModal(false)}
+                    onClick={() => {
+                      setShowForgotModal(false);
+                      setForgotStatus(null);
+                      setForgotError(null);
+                    }}
                     className="w-1/2 py-2 text-xs font-semibold text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="w-1/2 py-2 text-xs font-bold uppercase tracking-wider text-white bg-[#1E1E1E] rounded-lg hover:bg-black"
+                    disabled={forgotSubmitting}
+                    className="w-1/2 py-2 text-xs font-bold uppercase tracking-wider text-white bg-[#1E1E1E] rounded-lg hover:bg-black disabled:opacity-60"
                   >
-                    Contact Admin
+                    {forgotSubmitting ? 'Sending...' : 'Reset Password'}
                   </button>
                 </div>
               </form>
